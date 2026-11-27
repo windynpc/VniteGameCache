@@ -137,4 +137,94 @@ public sealed class ArchiveCacheTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Archive_migration_dry_run_with_db_path_is_strictly_read_only_and_skips_task_recovery()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vgc-archive-migrate-ro-" + Guid.NewGuid().ToString("N"));
+        var libraryRoot = Path.Combine(root, "nas");
+        var gameDir = Path.Combine(libraryRoot, "RegisteredGame");
+        var cacheDir = Path.Combine(root, "cache", "RegisteredGame");
+        var outputRoot = Path.Combine(root, "zip-out");
+        var dbPath = Path.Combine(root, "index.db");
+        Directory.CreateDirectory(gameDir);
+        Directory.CreateDirectory(cacheDir);
+        await File.WriteAllTextAsync(Path.Combine(gameDir, "Game.exe"), "body");
+        await File.WriteAllTextAsync(Path.Combine(cacheDir, "Game.exe"), "cached");
+
+        try
+        {
+            var rwFactory = new SqliteConnectionFactory(new DatabaseOptions(dbPath));
+            new MigrationRunner(rwFactory).Initialize();
+            var gameId = CandidateIds.GameIdFromSourceRoot(gameDir);
+            new GameRepository(rwFactory).Create(new GameRecord
+            {
+                GameId = gameId,
+                DisplayName = "RegisteredGame",
+                SourceRoot = gameDir,
+                CacheRoot = cacheDir,
+                ExecutablePath = Path.Combine(cacheDir, "Game.exe"),
+                WorkingDirectory = cacheDir
+            });
+
+            var staleTaskId = "stale-task-" + Guid.NewGuid().ToString("N");
+            new TaskRepository(rwFactory).Create(new TaskRecord
+            {
+                TaskId = staleTaskId,
+                GameId = gameId,
+                TaskType = "PrepareLaunch",
+                State = TaskState.Copying,
+                StartedUtc = DateTimeOffset.UtcNow.AddDays(-2)
+            });
+
+            // Checkpoint WAL into main database file and switch to DELETE journal mode so we can lock the file ReadOnly.
+            using (var conn = rwFactory.OpenConnection())
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;";
+                cmd.ExecuteNonQuery();
+            }
+            SqliteConnection.ClearAllPools();
+
+            var bytesBefore = await File.ReadAllBytesAsync(dbPath);
+            var hashBefore = System.Security.Cryptography.SHA256.HashData(bytesBefore);
+            File.SetAttributes(dbPath, File.GetAttributes(dbPath) | FileAttributes.ReadOnly);
+
+            var exitCode = await AgentProgram.MainAsync(
+            [
+                "archive-migration-dry-run",
+                "--library-root", libraryRoot,
+                "--output-root", outputRoot,
+                "--db-path", dbPath,
+                "--registered-only"
+            ]);
+
+            Assert.Equal(0, exitCode);
+            Assert.False(Directory.Exists(outputRoot));
+            Assert.False(File.Exists(dbPath + "-wal"));
+            Assert.False(File.Exists(dbPath + "-shm"));
+
+            var bytesAfter = await File.ReadAllBytesAsync(dbPath);
+            var hashAfter = System.Security.Cryptography.SHA256.HashData(bytesAfter);
+            Assert.Equal(hashBefore, hashAfter);
+
+            // Verify the stale active task was NOT mutated to Interrupted.
+            var readOnlyFactory = new SqliteConnectionFactory(new DatabaseOptions(dbPath, ReadOnly: true));
+            var taskAfter = new TaskRepository(readOnlyFactory).GetById(staleTaskId);
+            Assert.NotNull(taskAfter);
+            Assert.Equal(TaskState.Copying, taskAfter!.State);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(dbPath))
+            {
+                File.SetAttributes(dbPath, FileAttributes.Normal);
+            }
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
 }

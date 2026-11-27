@@ -572,11 +572,18 @@ public static class AgentProgram
         GameRepository? games = null;
         ArchiveSourceRepository? archiveSources = null;
         var dbPath = ReadOption(args, "--db-path");
-        if (!string.IsNullOrWhiteSpace(dbPath) && File.Exists(dbPath))
+        if (!string.IsNullOrWhiteSpace(dbPath))
         {
-            var factory = OpenFactory(args);
-            games = new GameRepository(factory);
-            archiveSources = new ArchiveSourceRepository(factory);
+            if (!File.Exists(dbPath))
+            {
+                await WriteJsonAsync(new { success = false, error = "database_not_found", db_path = dbPath });
+                return 10;
+            }
+
+            // Strictly read-only: bypass MigrationRunner and stale task recovery so preview never mutates the DB.
+            var readOnlyFactory = OpenReadOnlyFactory(dbPath);
+            games = new GameRepository(readOnlyFactory);
+            archiveSources = new ArchiveSourceRepository(readOnlyFactory);
         }
 
         var service = new DirectoryToZipMigrationPreviewService(games, archiveSources);
@@ -1102,6 +1109,9 @@ public static class AgentProgram
         await WriteJsonAsync(new SaveProfileService(factory).Restore(backupId));
         return 0;
     }
+
+    private static SqliteConnectionFactory OpenReadOnlyFactory(string databasePath) =>
+        new(new DatabaseOptions(databasePath, ReadOnly: true));
 
     private static SqliteConnectionFactory OpenFactory(IReadOnlyList<string> args)
     {
