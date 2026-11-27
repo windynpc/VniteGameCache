@@ -47,6 +47,11 @@ public static class AgentProgram
             return await ArchiveImportCliAsync(args);
         }
 
+        if (args.Length > 0 && args[0].Equals("archive-migration-dry-run", StringComparison.OrdinalIgnoreCase))
+        {
+            return await ArchiveMigrationDryRunCliAsync(args);
+        }
+
         if (args.Length > 0 && args[0].Equals("game-upsert", StringComparison.OrdinalIgnoreCase))
         {
             return await GameUpsertCliAsync(args);
@@ -537,6 +542,51 @@ public static class AgentProgram
         var preview = await ArchivePreview.ReadAsync(archivePath, sevenZip);
         await WriteJsonAsync(preview);
         return preview.Supported ? 0 : 20;
+    }
+
+    private static async Task<int> ArchiveMigrationDryRunCliAsync(string[] args)
+    {
+        var outputRoot = RequireOption(args, "--output-root");
+        var libraryRoots = new List<string>();
+        for (var i = 1; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--library-root", StringComparison.OrdinalIgnoreCase))
+            {
+                libraryRoots.Add(args[i + 1]);
+            }
+        }
+
+        var registeredOnly = args.Any(arg => arg.Equals("--registered-only", StringComparison.OrdinalIgnoreCase));
+        if (libraryRoots.Count == 0 && !registeredOnly)
+        {
+            throw new ArgumentException("At least one --library-root is required unless --registered-only is set.");
+        }
+
+        long minimumFreeSpaceBytes = 0;
+        var minFreeMbText = ReadOption(args, "--min-free-mb");
+        if (!string.IsNullOrWhiteSpace(minFreeMbText) && long.TryParse(minFreeMbText, out var minFreeMb) && minFreeMb > 0)
+        {
+            minimumFreeSpaceBytes = minFreeMb * 1024L * 1024L;
+        }
+
+        GameRepository? games = null;
+        ArchiveSourceRepository? archiveSources = null;
+        var dbPath = ReadOption(args, "--db-path");
+        if (!string.IsNullOrWhiteSpace(dbPath) && File.Exists(dbPath))
+        {
+            var factory = OpenFactory(args);
+            games = new GameRepository(factory);
+            archiveSources = new ArchiveSourceRepository(factory);
+        }
+
+        var service = new DirectoryToZipMigrationPreviewService(games, archiveSources);
+        var result = service.Preview(new DirectoryToZipMigrationOptions(
+            SourceRoots: libraryRoots,
+            OutputRoot: outputRoot,
+            MinimumFreeSpaceBytes: minimumFreeSpaceBytes,
+            IncludeRegisteredGamesOnly: registeredOnly));
+        await WriteJsonAsync(result);
+        return 0;
     }
 
     private static async Task<int> ArchiveImportCliAsync(string[] args)

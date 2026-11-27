@@ -111,4 +111,30 @@ public sealed class ArchiveCacheTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
+
+    [Fact]
+    public async Task Archive_migration_dry_run_cli_returns_zero_without_creating_output()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vgc-archive-migrate-cli-" + Guid.NewGuid().ToString("N"));
+        var libraryRoot = Path.Combine(root, "nas");
+        var gameDir = Path.Combine(libraryRoot, "SampleGame");
+        var outputRoot = Path.Combine(root, "zip-out");
+        Directory.CreateDirectory(gameDir);
+        await File.WriteAllTextAsync(Path.Combine(gameDir, "Game.exe"), "body");
+        try
+        {
+            var exitCode = await AgentProgram.MainAsync(
+            [
+                "archive-migration-dry-run",
+                "--library-root", libraryRoot,
+                "--output-root", outputRoot
+            ]);
+            Assert.Equal(0, exitCode);
+            Assert.False(Directory.Exists(outputRoot));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }
