@@ -7,6 +7,13 @@ public sealed class ArchiveSourceRepository(SqliteConnectionFactory factory)
     public IReadOnlyList<ArchiveSourceRecord> List()
     {
         using var connection = factory.OpenConnection();
+        using var check = connection.CreateCommand();
+        check.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'archive_sources' LIMIT 1;";
+        if (check.ExecuteScalar() is null)
+        {
+            return [];
+        }
+
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT * FROM archive_sources;";
         using var reader = command.ExecuteReader();

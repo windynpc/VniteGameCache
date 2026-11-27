@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 
 namespace VniteGameCache.Persistence;
 
-public sealed record DatabaseOptions(string DatabasePath, int BusyTimeoutMilliseconds = 5000)
+public sealed record DatabaseOptions(string DatabasePath, int BusyTimeoutMilliseconds = 5000, bool ReadOnly = false)
 {
     public static DatabaseOptions Default()
     {
@@ -22,6 +22,22 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
     {
         try
         {
+            if (options.ReadOnly)
+            {
+                var readOnlyBuilder = new SqliteConnectionStringBuilder
+                {
+                    DataSource = options.DatabasePath,
+                    Mode = SqliteOpenMode.ReadOnly,
+                    Cache = SqliteCacheMode.Private,
+                    Pooling = false
+                };
+                var readOnlyConnection = new SqliteConnection(readOnlyBuilder.ToString());
+                readOnlyConnection.Open();
+                ExecuteScalar(readOnlyConnection, "PRAGMA query_only = ON;");
+                ExecuteScalar(readOnlyConnection, $"PRAGMA busy_timeout = {options.BusyTimeoutMilliseconds};");
+                return readOnlyConnection;
+            }
+
             var directory = Path.GetDirectoryName(options.DatabasePath);
             if (!string.IsNullOrWhiteSpace(directory))
             {
