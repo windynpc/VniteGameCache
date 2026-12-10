@@ -244,7 +244,7 @@ public static class AgentProgram
                 var cacheResult = archiveSource is null
                     ? await CreateCacheService(factory!, ReadMinimumFreeSpace()).PrepareCacheAsync(
                         new CacheRequest(request.RequestId, request.GameId), cancellation.Token)
-                    : await ArchiveCachePreparer.PrepareAsync(game, archiveSource, ReadMinimumFreeSpace(), cancellation.Token);
+                    : await ArchiveCachePreparer.PrepareAsync(game, archiveSource, ReadMinimumFreeSpace(), cancellation.Token, request.RequestId);
                 if (cacheResult.Status is not (CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady))
                 {
                     var errorCode = cacheResult.ErrorCode ?? cacheResult.Status.ToString();
@@ -457,10 +457,11 @@ public static class AgentProgram
                 return 20;
             }
         }
+        var requestId = Guid.NewGuid();
         var result = game is not null && archiveSource is not null
-            ? await ArchiveCachePreparer.PrepareAsync(game, archiveSource, minimumFreeSpace, cancellation.Token)
+            ? await ArchiveCachePreparer.PrepareAsync(game, archiveSource, minimumFreeSpace, cancellation.Token, requestId)
             : await CreateCacheService(factory, minimumFreeSpace).PrepareCacheAsync(
-                new CacheRequest(Guid.NewGuid(), gameId, forceRefresh, verification), cancellation.Token);
+                new CacheRequest(requestId, gameId, forceRefresh, verification), cancellation.Token);
         if (game is not null && archiveSource is not null &&
             result.Status is CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady)
         {

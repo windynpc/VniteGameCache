@@ -10,6 +10,8 @@ public static class LogRetention
     private static readonly object Gate = new();
     private static readonly Regex JsonLogName = new(@"^\d{8}(?:\.plugin)?(?:\.[a-f0-9]+)?\.jsonl$", RegexOptions.IgnoreCase);
 
+    private static readonly Regex ArchiveProgressName = new(@"^archive-[a-f0-9]{32}\.progress\.json$", RegexOptions.IgnoreCase);
+
     public static string[] Roots(string logDirectory) =>
         [logDirectory, VgcSettingsStore.ResolveLogRoot(), Path.Combine(VgcSettingsStore.LocalAppDataRoot, "logs"),
          Path.Combine(VgcSettingsStore.LocalAppDataRoot, "plugin")];
@@ -57,6 +59,7 @@ public static class LogRetention
                     {
                         var name = Path.GetFileName(path);
                         if (name == "vnite-game-cache.jsonl" || JsonLogName.IsMatch(name) ||
+                            ArchiveProgressName.IsMatch(name) ||
                             name.EndsWith(".robocopy.log", StringComparison.OrdinalIgnoreCase) ||
                             name.EndsWith(".robocopy.log.progress.json", StringComparison.OrdinalIgnoreCase))
                         {

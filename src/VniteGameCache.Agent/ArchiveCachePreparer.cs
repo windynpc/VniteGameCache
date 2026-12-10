@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using VniteGameCache.Caching;
+using VniteGameCache.Contracts;
 using VniteGameCache.LibraryImport;
 using VniteGameCache.Persistence;
 
@@ -12,8 +13,45 @@ public static class ArchiveCachePreparer
     private sealed record ReadyMarker(string ArchivePath, long SizeBytes, DateTimeOffset LastWriteUtc,
         string ExecutableRelativePath, long? PrepareDurationMs = null);
 
-    public static async Task<CacheResult> PrepareAsync(GameRecord game, ArchiveSourceRecord source,
-        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default)
+    public static Task<CacheResult> PrepareAsync(GameRecord game, ArchiveSourceRecord source,
+        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default, Guid? requestId = null) =>
+        PrepareWithProgressAsync(game, source, minimumFreeSpaceBytes,
+            requestId is { } id ? new ArchiveProgressSnapshot(VgcSettingsStore.ResolveLogRoot(), id) : null,
+            ExtractAsync, cancellationToken);
+
+    internal static async Task<CacheResult> PrepareWithProgressAsync(GameRecord game, ArchiveSourceRecord source,
+        long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
+        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await PrepareCoreAsync(game, source, minimumFreeSpaceBytes, progress, extract, cancellationToken);
+            if (result.Status != CacheResultStatus.CacheAlreadyReady)
+            {
+                progress?.Report(result.Status switch
+                {
+                    CacheResultStatus.Success => "ready",
+                    CacheResultStatus.Cancelled => "cancelled",
+                    _ => "failed"
+                });
+            }
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            progress?.Report("cancelled");
+            throw;
+        }
+        catch
+        {
+            progress?.Report("failed");
+            throw;
+        }
+    }
+
+    private static async Task<CacheResult> PrepareCoreAsync(GameRecord game, ArchiveSourceRecord source,
+        long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
+        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken)
     {
         var prepareWatch = Stopwatch.StartNew();
         var cacheRoot = Path.GetFullPath(game.CacheRoot);
@@ -43,6 +81,7 @@ public static class ArchiveCachePreparer
             catch (JsonException) { }
         }
 
+        progress?.Report("checking");
         if (Directory.Exists(cacheRoot) && Directory.EnumerateFileSystemEntries(cacheRoot).Any())
         {
             return Failure(game.GameId, "archive_cache_requires_review",
@@ -89,33 +128,22 @@ public static class ArchiveCachePreparer
             start.ArgumentList.Add("x");
             start.ArgumentList.Add("-y");
             start.ArgumentList.Add("-bso0");
-            start.ArgumentList.Add("-bsp0");
-            start.ArgumentList.Add("-bse1");
+            start.ArgumentList.Add("-bsp1");
+            start.ArgumentList.Add("-bse2");
             start.ArgumentList.Add("-o" + stage);
             start.ArgumentList.Add(archivePath);
-            using var process = Process.Start(start) ?? throw new IOException("Unable to start 7-Zip.");
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var error = process.StandardError.ReadToEndAsync(cancellationToken);
-            try { await process.WaitForExitAsync(cancellationToken); }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    await process.WaitForExitAsync(CancellationToken.None);
-                }
-                throw;
-            }
-            await output;
-            var errorText = await error;
-            if (process.ExitCode != 0) throw new IOException($"7-Zip extraction failed ({process.ExitCode}): {errorText.Trim()}");
+            progress?.Report("extracting");
+            await extract(start, percent => progress?.Report("extracting", percent), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
+            progress?.Report("verifying");
             long actualBytes = 0;
             var actualFiles = 0;
             var directories = new Stack<string>();
             directories.Push(stage);
             while (directories.Count > 0)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 foreach (var path in Directory.EnumerateFileSystemEntries(directories.Pop()))
                 {
                     var attributes = File.GetAttributes(path);
@@ -161,6 +189,34 @@ public static class ArchiveCachePreparer
                 Console.Error.WriteLine($"Archive staging cleanup deferred: {error.Message}");
             }
         }
+    }
+
+    private static async Task ExtractAsync(ProcessStartInfo start, Action<int?> report, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var process = Process.Start(start) ?? throw new IOException("Unable to start 7-Zip.");
+        var output = SevenZipProgress.ReadAsync(process.StandardOutput, report);
+        var error = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                try { process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+
+            await Task.WhenAll(output, error);
+            throw;
+        }
+
+        await output;
+        var errorText = await error;
+        if (process.ExitCode != 0) throw new IOException($"7-Zip extraction failed ({process.ExitCode}): {errorText.Trim()}");
     }
 
     private static bool MatchesSource(string archivePath, ReadyMarker marker)

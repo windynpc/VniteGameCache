@@ -1,5 +1,4 @@
 using VniteGameCache.Persistence;
-using System.Text.Json;
 
 namespace VniteGameCache.Caching;
 
@@ -235,20 +234,8 @@ public sealed class CacheService(
         return (fileCount, Math.Min(totalBytes, plan.EstimatedTotalBytes));
     }
 
-    private static void WriteProgressSnapshot(RobocopyCommand command, CacheProgress progress)
-    {
-        try
-        {
-            var path = command.LogPath + ".progress.json";
-            var tempPath = $"{path}.{Environment.ProcessId}.tmp";
-            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
-            File.WriteAllText(tempPath, JsonSerializer.Serialize(progress, options));
-            File.Move(tempPath, path, overwrite: true);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+    private static void WriteProgressSnapshot(RobocopyCommand command, CacheProgress progress) =>
+        CacheProgressSnapshot.Write(command.LogPath + ".progress.json", progress);
 
     private static string MapWorkingDirectory(string sourceRoot, string cacheRoot, string workingDirectory)
     {
