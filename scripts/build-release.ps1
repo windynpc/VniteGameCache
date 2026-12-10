@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = '0.2.10-beta.1',
     [string]$Configuration = 'Release',
     [string]$DotNetPath = 'dotnet',
@@ -147,6 +147,7 @@ try {
     }
 
     Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\index.js' -Destination $pluginRoot
+    Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\per-game-wrapper-migration.js' -Destination $pluginRoot
     Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\package.json' -Destination $pluginRoot
     Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\package.json' -Destination (Join-Path $pluginRoot 'manifest.json')
     Copy-Item -LiteralPath 'scripts\install-vnite-plugin.ps1' -Destination $scriptRoot

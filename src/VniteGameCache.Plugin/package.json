@@ -293,7 +293,7 @@
     }
   ],
   "scripts": {
-    "build": "node --check index.js",
-    "test": "node --check index.js && node ../../tests/plugin-executable-detection.test.js && node ../../tests/plugin-log-retention.test.js && node ../../tests/plugin-archive-discovery.test.js && node ../../tests/plugin-clear-takeover.test.js"
+    "build": "node --check index.js && node --check per-game-wrapper-migration.js",
+    "test": "node --check index.js && node --check per-game-wrapper-migration.js && node ../../tests/plugin-executable-detection.test.js && node ../../tests/plugin-log-retention.test.js && node ../../tests/plugin-archive-discovery.test.js && node ../../tests/plugin-clear-takeover.test.js && node ../../tests/plugin-per-game-wrapper-migration.test.js"
   }
 }

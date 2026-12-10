@@ -890,3 +890,21 @@ ControlPanel 写入 `clear-takeover-request.json` 后，Vnite 插件完成处理
 规则：ControlPanel 给新请求写入 GUID `request_id`，先写带相同 ID 的 `pending` 结果，再写请求；请求文件存在或近期结果仍为 `pending` 时拒绝同类重复提交。插件处理完成后原子替换结果文件并回传 ID。已有无 ID 的请求仍可处理；不修改 Vnite GameDB、SQLite、Manifest 或游戏数据。控制台重启后对十五分钟内的 `pending` 阻止新提交，过期项明确显示为未确认，不视为成功；未消费的请求文件仍持续阻止覆盖。
 
 影响与迁移：仅扩展本地 JSON 命令/结果字段；旧版请求不需要迁移。运行中更新需重启 Vnite 才能使用新回执。
+
+## ADR-058：每游戏独立 Wrapper 目录可回滚迁移原型（同构文件副本、暂缓硬链接）
+
+原因：Vnite `4.15.0` 使用 `Map<normalizedMonitorPath, gameId>` 跟踪受监控游戏。所有游戏共用同一 `VniteGameCache.Wrapper.exe` 与 `monitorPath` 会造成路径匹配失败或键覆盖冲突；独立隔离沙盒已证明为每游戏提供独立实际可执行路径可使正常退出停计时与双开单停互不干扰原生生效。
+
+规则：
+- 原型阶段为每款游戏部署 `<wrappersRoot>\<game_id>\`，完整复制同一次构建的 Wrapper、Agent 与配套依赖（排除 `ControlPanel`、`TestGame`、`*.pdb`、`*.bak*` 与非 `win-x64` 运行时），并通过暂存校验与原子目录切换更新，暂不使用硬链接（避免单文件复制漏依赖及替换主文件后旧链接仍指向旧 inode 的升级陷阱）。
+- 迁移时将 Vnite `launcher.mode` 设为 `file`、`monitorMode` 设为 `file`、`monitorPath` 设为该游戏独立的 `VniteGameCache.Wrapper.exe` 完整路径，同步备份原始 `localDoc` 与 `.lnk` 元数据。
+- 升级时保持每游戏目录路径、`.lnk` 与 `monitorPath` 不变，仅原子替换目录内同构副本并写入 `.vgc-wrapper-manifest.json`。
+- 回滚时完整恢复原始 `localDoc` 与 `.lnk` 目标，仅在存在 `.vgc-wrapper-manifest.json` 标记且非根目录/重解析点时安全清理每游戏目录。
+
+影响与迁移：本阶段仅作为插件侧独立迁移原型模块（`per-game-wrapper-migration.js`）实现与隔离验收，不修改生产库 `monitorPath`、数据库 Schema 或现有接管链路。
+
+### 生产插件接入补充（2026-12-10）
+- **先存回滚快照，再切换配置**：`migrateEntryTransaction` 在部署独立目录或改写 `.lnk` / `GameDB` 之前，先将原始 `local_doc` 与 `.lnk` 元数据以 `state = 'migrating'` 持久化到 `PluginDB`（重试时不覆盖初始快照）；`writeGameLocal` 失败时尝试补偿恢复并保留原始快照。
+- **回滚先验再清理**：`rollbackEntryTransaction` 先校验原始启动目标存在、恢复并回读校验 `.lnk` 与 `GameDB` 成功，再删除每游戏独立 Wrapper 目录并清理快照；任一步失败均保留独立目录与快照。
+- **停机切换升级**：`upgradePerGameWrapperSafe` 检测到游戏运行中或文件被占用时返回 `deferred = true` 并登记待升级索引，由 `index.js` 监听 `game:launched` / `game:stopped`（及启动兜底扫描）在游戏退出后自动补升级；同时支持单条目显式入口（`vgc:per-game-wrapper-*` 与 `per-game-wrapper-request.json`）并将已迁移条目纳入 `migrateLaunchRoutes` / `isWrapperManagedLocalDocComplete` / `inspectVgcShortcut` 保护。
+- **发布与安装打包**：`scripts/build-release.ps1` 与 `scripts/install-vnite-plugin.ps1` 已纳入 `per-game-wrapper-migration.js` 打包校验与安装复制。

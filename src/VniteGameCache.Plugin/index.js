@@ -3,6 +3,15 @@ const crypto = require('crypto')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const {
+  MANIFEST_FILE_NAME,
+  normalizeGuid,
+  getPerGameWrapperPaths,
+  probeWrapperProcessState,
+  migrateEntryTransaction,
+  upgradePerGameWrapperSafe,
+  rollbackEntryTransaction
+} = require('./per-game-wrapper-migration.js')
 
 const pluginId = 'vnite-game-cache'
 const managedLauncherPresetId = 'vgc-managed-entry'
@@ -18,13 +27,17 @@ let autoCleanupRunning = false
 let controlCommandInterval = null
 let savePathCommandRunning = false
 const eventSubscriptions = []
+const lifecycleSubscriptions = []
+const activeRunningGameIds = new Set()
+const deferredUpgradeTimers = new Map()
+const DEFAULT_DEFERRED_UPGRADE_DELAY_MS = 1500
 
 function normalizeLaunchMode(value) {
   return value === 'TranslationPreferred' || value === 'MTool' ? value : 'Direct'
 }
 
 function getMaintenanceModePath() {
-  return path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache', 'config', 'maintenance-mode.json')
+  return path.join(getLocalAppDataRoot(), 'config', 'maintenance-mode.json')
 }
 
 function isMaintenanceModeEnabled() {
@@ -172,6 +185,27 @@ async function activate(api) {
     return result
   })
 
+  api.ipc.handle('vgc:per-game-wrapper-status', async (_event, payload) => {
+    return await getPerGameWrapperStatus(payload || {})
+  })
+
+  api.ipc.handle('vgc:per-game-wrapper-migrate', async (_event, payload) => {
+    return await migrateSingleEntryToPerGameWrapper(payload || {})
+  })
+
+  api.ipc.handle('vgc:per-game-wrapper-upgrade', async (_event, payload) => {
+    return await upgradeSingleEntryPerGameWrapper(payload || {})
+  })
+
+  api.ipc.handle('vgc:per-game-wrapper-rollback', async (_event, payload) => {
+    return await rollbackSingleEntryFromPerGameWrapper(payload || {})
+  })
+
+  registerPerGameWrapperLifecycleListeners(api)
+  processPendingPerGameWrapperUpgrades().catch(async (error) => {
+    await log('per_game_wrapper_pending_upgrade_startup_failed', { error: error.message })
+  })
+
   for (const [channel, command] of Object.entries({
     'vgc:cache-lru-suggest': 'cache-lru-suggest',
     'vgc:cache-lru-apply': 'cache-lru-apply',
@@ -246,6 +280,12 @@ async function deactivate(api) {
     autoAdoptEventTimeout = null
   }
   unregisterAutoAdoptEventAccelerators(api)
+  unregisterPerGameWrapperLifecycleListeners(api)
+  for (const timer of deferredUpgradeTimers.values()) {
+    clearTimeout(timer)
+  }
+  deferredUpgradeTimers.clear()
+  activeRunningGameIds.clear()
   if (autoCleanupInterval) {
     clearInterval(autoCleanupInterval)
     autoCleanupInterval = null
@@ -273,6 +313,10 @@ async function deactivate(api) {
     api.ipc.removeHandler('vgc:renderer-diagnostics')
     api.ipc.removeHandler('vgc:vnite-save-capability')
     api.ipc.removeHandler('vgc:mtool-validate')
+    api.ipc.removeHandler('vgc:per-game-wrapper-status')
+    api.ipc.removeHandler('vgc:per-game-wrapper-migrate')
+    api.ipc.removeHandler('vgc:per-game-wrapper-upgrade')
+    api.ipc.removeHandler('vgc:per-game-wrapper-rollback')
     for (const channel of [
       'vgc:cache-lru-suggest',
       'vgc:cache-lru-apply',
@@ -341,7 +385,7 @@ async function runAgentJson(command, args) {
 
 async function syncSharedSettings(api) {
   if (!api || !api.PluginDB) return
-  const root = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache')
+  const root = getLocalAppDataRoot()
   const configRoot = path.join(root, 'config')
   const settingsPath = path.join(configRoot, 'settings.json')
   const numberValue = async (key, fallback) => {
@@ -425,7 +469,7 @@ async function registerToolboxShortcuts(api) {
   const explorerPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')
   const controlPanelPath = await resolveControlPanelPath(api)
   const cacheRoot = await api.PluginDB.getValue('defaultCacheRoot', '')
-  const logRoot = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache', 'logs')
+  const logRoot = path.join(getLocalAppDataRoot(), 'logs')
   const projectRoot = path.resolve(__dirname, '..', '..', '..')
   const shortcuts = {
     'vgc-control-panel': controlPanelPath ? createExecutableTool('VGC 控制台', controlPanelPath) : null,
@@ -937,6 +981,66 @@ async function runControlCommandRequest() {
     return
   }
 
+  const perGameRequestPath = path.join(getCommandsRoot(), 'per-game-wrapper-request.json')
+  if (fs.existsSync(perGameRequestPath)) {
+    const perGameResultPath = path.join(getCommandsRoot(), 'per-game-wrapper-result.json')
+    let request = {}
+    try {
+      request = JSON.parse(fs.readFileSync(perGameRequestPath, 'utf8'))
+    } catch (error) {
+      fs.rmSync(perGameRequestPath, { force: true })
+      writeCommandResult(perGameResultPath, { ok: false, success: false, error: error.message })
+      await log('control_panel_per_game_wrapper_request_invalid', { path: perGameRequestPath, error: error.message })
+      return
+    }
+
+    fs.rmSync(perGameRequestPath, { force: true })
+    autoAdoptRunning = true
+    try {
+      const action = String(request.action || '').trim().toLowerCase()
+      let result
+      if (action === 'status') {
+        result = await getPerGameWrapperStatus(request)
+      } else if (action === 'migrate') {
+        result = await migrateSingleEntryToPerGameWrapper(request)
+      } else if (action === 'upgrade') {
+        result = await upgradeSingleEntryPerGameWrapper(request)
+      } else if (action === 'rollback') {
+        result = await rollbackSingleEntryFromPerGameWrapper(request)
+      } else {
+        throw new Error(`Unsupported per-game-wrapper action: ${request.action || '<empty>'}`)
+      }
+      writeCommandResult(perGameResultPath, {
+        request_id: request.request_id || null,
+        action,
+        success: true,
+        ...result
+      })
+      await log('control_panel_per_game_wrapper_success', {
+        action,
+        game_id: result?.game_id || request.game_id || '',
+        status: result?.status || (result?.ok ? 'ok' : '')
+      })
+    } catch (error) {
+      writeCommandResult(perGameResultPath, {
+        request_id: request.request_id || null,
+        action: request.action || '',
+        ok: false,
+        success: false,
+        error: error.message,
+        code: error.code || null
+      })
+      await log('control_panel_per_game_wrapper_failed', {
+        action: request.action || '',
+        game_id: request.game_id || '',
+        error: error.message
+      })
+    } finally {
+      autoAdoptRunning = false
+    }
+    return
+  }
+
   const requestPath = path.join(getCommandsRoot(), 'adopt-existing-request.json')
   if (!fs.existsSync(requestPath)) {
     return
@@ -1120,6 +1224,20 @@ function writeVniteSavePathDiagnostics(result) {
 }
 
 function getLocalAppDataRoot() {
+  const envRoot = String(process.env.VGC_DATA_ROOT || '').trim()
+  if (envRoot) {
+    return path.resolve(envRoot)
+  }
+  const argPrefix = '--vgc-data-root='
+  const cliArg = Array.isArray(process.argv)
+    ? process.argv.find((arg) => typeof arg === 'string' && arg.toLowerCase().startsWith(argPrefix))
+    : ''
+  if (cliArg) {
+    const cliRoot = cliArg.slice(argPrefix.length).trim().replace(/^"|"$/g, '')
+    if (cliRoot) {
+      return path.resolve(cliRoot)
+    }
+  }
   return path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache')
 }
 
@@ -1632,6 +1750,7 @@ async function migrateLaunchRoutes({ apply }) {
   for (const [gameId, gameDoc] of Object.entries(allGames || {})) {
     const local = await safeGetGameLocal(gameDb, gameId)
     const status = classifyLaunchRoute(local, wrapperPath, gameId)
+    if (isPerGameWrapperManagedLocalDoc(local, gameId, getPerGameWrappersRoot())) continue
     if (!isManagedGame(gameDoc) && status !== 'WrapperManaged') continue
 
     const internal = await apiRef.PluginDB.getValue(`internalGameId:${gameId}`, null)
@@ -2578,14 +2697,25 @@ async function inspectVgcShortcut(shortcutPath, wrapperPath, gameId, sqliteMap =
     result.arguments = parsed?.Arguments || ''
     result.working_directory = parsed?.WorkingDirectory || ''
     if (!wrapperPath) return result
-    const targetMatches = wrapperPath.toLowerCase().endsWith('.dll')
-      ? path.basename(result.target_path).toLowerCase() === 'dotnet.exe' && result.arguments.toLowerCase().includes(wrapperPath.toLowerCase())
-      : pathEquals(result.target_path, wrapperPath)
+    const perGamePaths = (() => {
+      try {
+        const candidate = getPerGameWrapperPaths(getPerGameWrappersRoot(), gameId)
+        return fs.existsSync(candidate.manifestPath) ? candidate : null
+      } catch {
+        return null
+      }
+    })()
+    const targetMatches = (perGamePaths && pathEquals(result.target_path, perGamePaths.wrapperExePath)) ||
+      (wrapperPath.toLowerCase().endsWith('.dll')
+        ? path.basename(result.target_path).toLowerCase() === 'dotnet.exe' && result.arguments.toLowerCase().includes(wrapperPath.toLowerCase())
+        : pathEquals(result.target_path, wrapperPath))
     if (!targetMatches) {
       result.status = 'ShortcutTargetMismatch'
       return result
     }
-    const workingDirectoryMatches = !result.working_directory || pathEquals(result.working_directory, path.dirname(wrapperPath))
+    const workingDirectoryMatches = !result.working_directory ||
+      pathEquals(result.working_directory, path.dirname(wrapperPath)) ||
+      (perGamePaths && pathEquals(result.working_directory, perGamePaths.wrapperDir))
     if (!workingDirectoryMatches) {
       result.status = 'ShortcutWorkingDirectoryMismatch'
       return result
@@ -2831,7 +2961,7 @@ async function ensureWrapperShortcut(gameOrId, wrapperPath) {
   const sourceRoot = typeof gameOrId === 'string' ? '' : (gameOrId.source_root || '')
   const shortcutRoot =
     (await apiRef.PluginDB.getValue('launcherShortcutRoot', '')) ||
-    path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache', 'launchers')
+    path.join(getLocalAppDataRoot(), 'launchers')
   fs.mkdirSync(shortcutRoot, { recursive: true })
   const candidatePaths = [
     path.join(shortcutRoot, buildShortcutFileName(displayName, gameId)),
@@ -3140,11 +3270,12 @@ function isWrapperManagedLocalDocComplete(local, wrapperPath, gameId, game) {
   const monitorProcessName = getWrapperProcessName(wrapperPath)
   const gamePath = local.path?.gamePath || ''
   const launcherPath = local.launcher.fileConfig?.path || ''
+  const perGameMonitorValid = isPerGameWrapperManagedLocalDoc(local, gameId, getPerGameWrappersRoot())
   return local.launcher.mode === 'file' &&
     isWrapperShortcutPathForGame(gamePath, gameId) &&
     isWrapperShortcutPathForGame(launcherPath, gameId) &&
     pathEquals(gamePath, launcherPath) &&
-    pathEquals(local.launcher.fileConfig?.monitorPath, monitorProcessName) &&
+    (perGameMonitorValid || pathEquals(local.launcher.fileConfig?.monitorPath, monitorProcessName)) &&
     pathEquals(local.utils?.rootPath, game.source_root) &&
     pathEquals(local.utils?.markPath, game.source_root)
 }
@@ -3641,7 +3772,7 @@ function appendLog(filePath, line, roots, maximumBytes = maximumLogTotalBytes, f
 }
 
 async function log(event, data) {
-  const root = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'VniteGameCache')
+  const root = getLocalAppDataRoot()
   const logDir = path.join(root, 'plugin')
   const entry = {
     timestamp_utc: new Date().toISOString(),
@@ -3654,10 +3785,370 @@ async function log(event, data) {
     [logDir, path.join(root, 'logs')])
 }
 
+function perGameWrapperBackupKey(gameId) {
+  return `perGameWrapperBackup:${normalizeGuid(gameId)}`
+}
+
+function perGameWrapperPendingUpgradeKey(gameId) {
+  return `perGameWrapperPendingUpgrade:${normalizeGuid(gameId)}`
+}
+
+function getPerGameWrappersRoot(overrideRoot = '') {
+  const configured = String(overrideRoot || '').trim()
+  if (configured) return path.resolve(configured)
+  return path.join(getLocalAppDataRoot(), 'wrappers')
+}
+
+function isPerGameWrapperManagedLocalDoc(local, gameId, wrappersRoot = getPerGameWrappersRoot()) {
+  if (!local?.launcher || local.launcher.mode !== 'file') return false
+  if (local.launcher.fileConfig?.monitorMode !== 'file') return false
+  try {
+    const paths = getPerGameWrapperPaths(wrappersRoot, gameId)
+    return pathEquals(local.launcher.fileConfig?.monitorPath, paths.wrapperExePath)
+  } catch {
+    return false
+  }
+}
+
+function requireSingleExplicitGameId(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload.game_ids) || Array.isArray(payload.selected_game_ids)) {
+    throw new Error('Explicit single game_id is required; bulk migration is not supported on this endpoint')
+  }
+  const raw = payload.game_id
+  if (!raw || typeof raw !== 'string' || raw.trim() === '*') {
+    throw new Error('Explicit single canonical GUID game_id is required')
+  }
+  return normalizeGuid(raw)
+}
+
+function extractEventGameId(args) {
+  for (const arg of args) {
+    if (arg && typeof arg === 'object' && typeof arg.gameId === 'string' && arg.gameId.trim()) {
+      return arg.gameId.trim()
+    }
+    if (arg && typeof arg === 'object' && typeof arg.game_id === 'string' && arg.game_id.trim()) {
+      return arg.game_id.trim()
+    }
+  }
+  return ''
+}
+
+function registerPerGameWrapperLifecycleListeners(api) {
+  const eventBus = api?.eventBus
+  if (!eventBus || typeof eventBus.on !== 'function') return
+
+  const onGameLaunched = (...args) => {
+    const rawId = extractEventGameId(args)
+    if (!rawId) return
+    try {
+      const canonicalId = normalizeGuid(rawId)
+      activeRunningGameIds.add(canonicalId)
+      const pendingTimer = deferredUpgradeTimers.get(canonicalId)
+      if (pendingTimer) {
+        clearTimeout(pendingTimer)
+        deferredUpgradeTimers.delete(canonicalId)
+      }
+    } catch { /* Ignore non-GUID IDs from unrelated plugins. */ }
+  }
+
+  const onGameStopped = (...args) => {
+    const rawId = extractEventGameId(args)
+    if (!rawId) return
+    try {
+      const canonicalId = normalizeGuid(rawId)
+      activeRunningGameIds.delete(canonicalId)
+      scheduleDeferredUpgradeForGame(canonicalId)
+    } catch { /* Ignore non-GUID IDs. */ }
+  }
+
+  eventBus.on('game:launched', onGameLaunched)
+  eventBus.on('game:stopped', onGameStopped)
+  lifecycleSubscriptions.push(['game:launched', onGameLaunched])
+  lifecycleSubscriptions.push(['game:stopped', onGameStopped])
+}
+
+function unregisterPerGameWrapperLifecycleListeners(api) {
+  const eventBus = api?.eventBus
+  while (lifecycleSubscriptions.length > 0) {
+    const [eventName, handler] = lifecycleSubscriptions.pop()
+    try {
+      if (eventBus && typeof eventBus.off === 'function') {
+        eventBus.off(eventName, handler)
+      } else if (eventBus && typeof eventBus.removeListener === 'function') {
+        eventBus.removeListener(eventName, handler)
+      }
+    } catch { /* Ignore cleanup errors during deactivate. */ }
+  }
+}
+
+function scheduleDeferredUpgradeForGame(canonicalId, delayMs = DEFAULT_DEFERRED_UPGRADE_DELAY_MS) {
+  if (!apiRef?.PluginDB) return
+  if (deferredUpgradeTimers.has(canonicalId)) {
+    clearTimeout(deferredUpgradeTimers.get(canonicalId))
+  }
+  const timer = setTimeout(() => {
+    deferredUpgradeTimers.delete(canonicalId)
+    applyPendingPerGameWrapperUpgrade(canonicalId).catch(async (error) => {
+      await log('per_game_wrapper_deferred_upgrade_failed', { game_id: canonicalId, error: error.message })
+    })
+  }, Math.max(0, Number(delayMs) || 0))
+  deferredUpgradeTimers.set(canonicalId, timer)
+}
+
+async function addPendingUpgradeIndex(canonicalId) {
+  const index = (await apiRef.PluginDB.getValue('perGameWrapperPendingUpgradeIndex', [])) || []
+  if (!index.includes(canonicalId)) {
+    await apiRef.PluginDB.setValue('perGameWrapperPendingUpgradeIndex', [...index, canonicalId])
+  }
+}
+
+async function removePendingUpgradeIndex(canonicalId) {
+  const index = (await apiRef.PluginDB.getValue('perGameWrapperPendingUpgradeIndex', [])) || []
+  if (index.includes(canonicalId)) {
+    await apiRef.PluginDB.setValue(
+      'perGameWrapperPendingUpgradeIndex',
+      index.filter((id) => id !== canonicalId)
+    )
+  }
+}
+
+async function resolvePerGameSourceBinDir(payload = {}) {
+  const explicit = String(payload.source_bin_dir || '').trim()
+  if (explicit) return path.resolve(explicit)
+  const wrapperPath = await getWrapperLauncherPath()
+  return path.dirname(wrapperPath)
+}
+
+async function isSingleGameRunning(canonicalId, wrapperExePath) {
+  if (activeRunningGameIds.has(canonicalId)) {
+    return { state: 'running', running: true, unknown: false, reason: 'event_active' }
+  }
+  return probeWrapperProcessState({ gameId: canonicalId, wrapperExePath })
+}
+
+async function applyPendingPerGameWrapperUpgrade(gameId) {
+  if (!apiRef?.PluginDB) return { ok: false, skipped: true, reason: 'plugin_not_activated' }
+  const canonicalId = normalizeGuid(gameId)
+  const pending = await apiRef.PluginDB.getValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
+  if (!pending) return { ok: true, skipped: true, reason: 'no_pending_upgrade', game_id: canonicalId }
+
+  const wrappersRoot = getPerGameWrappersRoot(pending.wrappers_root)
+  const sourceBinDir = pending.source_bin_dir || (await resolvePerGameSourceBinDir({}))
+  const result = await upgradePerGameWrapperSafe({
+    gameId: canonicalId,
+    sourceBinDir,
+    wrappersRoot,
+    isGameRunning: isSingleGameRunning
+  })
+
+  if (result.deferred) {
+    return result
+  }
+
+  await apiRef.PluginDB.setValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
+  await removePendingUpgradeIndex(canonicalId)
+
+  const backup = await apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  if (backup) {
+    await apiRef.PluginDB.setValue(perGameWrapperBackupKey(canonicalId), {
+      ...backup,
+      state: 'migrated',
+      upgraded_utc: new Date().toISOString(),
+      build_fingerprint: result.after_fingerprint || backup.build_fingerprint,
+      wrapper_dll_sha256: result.after_dll_sha256 || backup.wrapper_dll_sha256
+    })
+  }
+  await log('per_game_wrapper_deferred_upgrade_applied', {
+    game_id: canonicalId,
+    upgraded: result.upgraded,
+    after_dll_sha256: result.after_dll_sha256 || ''
+  })
+  return result
+}
+
+async function processPendingPerGameWrapperUpgrades() {
+  if (!apiRef?.PluginDB) return []
+  const index = (await apiRef.PluginDB.getValue('perGameWrapperPendingUpgradeIndex', [])) || []
+  const results = []
+  for (const id of index) {
+    try {
+      results.push(await applyPendingPerGameWrapperUpgrade(id))
+    } catch (error) {
+      results.push({ ok: false, game_id: id, error: error.message })
+    }
+  }
+  return results
+}
+
+async function getPerGameWrapperStatus(payload = {}) {
+  if (!apiRef?.PluginDB || !apiRef?.GameDB) {
+    throw new Error('PluginDB and GameDB are required')
+  }
+  const canonicalId = requireSingleExplicitGameId(payload)
+  const wrappersRoot = getPerGameWrappersRoot(payload.wrappers_root)
+  const paths = getPerGameWrapperPaths(wrappersRoot, canonicalId)
+  const local = await safeGetGameLocal(apiRef.GameDB, canonicalId)
+  const backup = await apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  const pendingUpgrade = await apiRef.PluginDB.getValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
+  const manifestExists = fs.existsSync(paths.manifestPath)
+  const manifest = manifestExists ? JSON.parse(fs.readFileSync(paths.manifestPath, 'utf8')) : null
+  const processCheck = await isSingleGameRunning(canonicalId, paths.wrapperExePath)
+  return {
+    ok: true,
+    game_id: canonicalId,
+    state: backup?.state || (isPerGameWrapperManagedLocalDoc(local, canonicalId, wrappersRoot) ? 'migrated' : 'legacy'),
+    is_per_game_managed: isPerGameWrapperManagedLocalDoc(local, canonicalId, wrappersRoot),
+    running: processCheck.state === 'unknown' ? null : processCheck.running,
+    process_state: processCheck.state,
+    pending_upgrade: pendingUpgrade,
+    wrapper_exe_path: paths.wrapperExePath,
+    manifest_exists: manifestExists,
+    wrapper_dll_sha256: manifest?.wrapper_dll_sha256 || null,
+    build_fingerprint: manifest?.build_fingerprint || null,
+    has_backup: Boolean(backup?.local_doc)
+  }
+}
+
+async function migrateSingleEntryToPerGameWrapper(payload = {}) {
+  if (!apiRef?.PluginDB || !apiRef?.GameDB) {
+    throw new Error('PluginDB and GameDB are required')
+  }
+  const canonicalId = requireSingleExplicitGameId(payload)
+  const gameDb = apiRef.GameDB
+  const gameDoc = typeof gameDb.getGame === 'function'
+    ? await gameDb.getGame(canonicalId)
+    : (await gameDb.getAllGames())?.[canonicalId]
+  const localDoc = await safeGetGameLocal(gameDb, canonicalId)
+  if (!localDoc) {
+    throw new Error(`Game local document not found for ${canonicalId}`)
+  }
+
+  const sourceBinDir = await resolvePerGameSourceBinDir(payload)
+  const wrappersRoot = getPerGameWrappersRoot(payload.wrappers_root)
+  const shortcutRoot =
+    String(payload.shortcut_root || '').trim() ||
+    (await apiRef.PluginDB.getValue('launcherShortcutRoot', '')) ||
+    path.join(getLocalAppDataRoot(), 'launchers')
+  const existingBackup = await apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+
+  return await migrateEntryTransaction({
+    gameId: canonicalId,
+    displayName: payload.display_name || gameDoc?.metadata?.name || canonicalId,
+    localDoc,
+    sourceBinDir,
+    wrappersRoot,
+    shortcutRoot,
+    extraWrapperArgs: String(payload.extra_wrapper_args || '').trim(),
+    existingBackup,
+    persistBackup: async (snapshot) => {
+      await apiRef.PluginDB.setValue(perGameWrapperBackupKey(canonicalId), snapshot)
+    },
+    writeGameLocal: async (id, nextLocal) => {
+      await writeFullGameLocal(gameDb, id, nextLocal)
+    },
+    verifyGameLocal: async (id, expectedLocal) => {
+      if (typeof gameDb.getGameLocal !== 'function') return true
+      const readback = await safeGetGameLocal(gameDb, id)
+      return isGameLocalWriteVerified(readback, expectedLocal)
+    },
+    isGameRunning: isSingleGameRunning
+  })
+}
+
+async function upgradeSingleEntryPerGameWrapper(payload = {}) {
+  if (!apiRef?.PluginDB) {
+    throw new Error('PluginDB is required')
+  }
+  const canonicalId = requireSingleExplicitGameId(payload)
+  const wrappersRoot = getPerGameWrappersRoot(payload.wrappers_root)
+  const sourceBinDir = await resolvePerGameSourceBinDir(payload)
+  const result = await upgradePerGameWrapperSafe({
+    gameId: canonicalId,
+    sourceBinDir,
+    wrappersRoot,
+    isGameRunning: isSingleGameRunning
+  })
+
+  if (result.deferred) {
+    await apiRef.PluginDB.setValue(perGameWrapperPendingUpgradeKey(canonicalId), {
+      game_id: canonicalId,
+      source_bin_dir: sourceBinDir,
+      wrappers_root: wrappersRoot,
+      reason: result.reason,
+      requested_utc: new Date().toISOString()
+    })
+    await addPendingUpgradeIndex(canonicalId)
+    await log('per_game_wrapper_upgrade_deferred', {
+      game_id: canonicalId,
+      reason: result.reason
+    })
+    return result
+  }
+
+  await apiRef.PluginDB.setValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
+  await removePendingUpgradeIndex(canonicalId)
+  const backup = await apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  if (backup) {
+    await apiRef.PluginDB.setValue(perGameWrapperBackupKey(canonicalId), {
+      ...backup,
+      state: 'migrated',
+      upgraded_utc: new Date().toISOString(),
+      build_fingerprint: result.after_fingerprint || backup.build_fingerprint,
+      wrapper_dll_sha256: result.after_dll_sha256 || backup.wrapper_dll_sha256
+    })
+  }
+  return result
+}
+
+async function rollbackSingleEntryFromPerGameWrapper(payload = {}) {
+  if (!apiRef?.PluginDB || !apiRef?.GameDB) {
+    throw new Error('PluginDB and GameDB are required')
+  }
+  const canonicalId = requireSingleExplicitGameId(payload)
+  const gameDb = apiRef.GameDB
+  const backup = await apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  if (!backup) {
+    throw new Error(`No per-game Wrapper rollback snapshot found for ${canonicalId}`)
+  }
+
+  const result = await rollbackEntryTransaction({
+    gameId: canonicalId,
+    backup,
+    writeGameLocal: async (id, restoredLocal) => {
+      await writeFullGameLocal(gameDb, id, restoredLocal)
+    },
+    verifyGameLocal: async (id, expectedLocal) => {
+      if (typeof gameDb.getGameLocal !== 'function') return true
+      const readback = await safeGetGameLocal(gameDb, id)
+      return isGameLocalWriteVerified(readback, expectedLocal)
+    },
+    clearBackup: async (id) => {
+      await apiRef.PluginDB.setValue(perGameWrapperBackupKey(id), null)
+      await apiRef.PluginDB.setValue(perGameWrapperPendingUpgradeKey(id), null)
+      await removePendingUpgradeIndex(id)
+    },
+    isGameRunning: isSingleGameRunning,
+    removePerGameWrapperDir: payload.remove_per_game_wrapper_dir !== false
+  })
+
+  return result
+}
+
 module.exports = {
   activate,
   deactivate,
   __test: {
+    getLocalAppDataRoot,
+    getPerGameWrappersRoot,
+    isPerGameWrapperManagedLocalDoc,
+    getPerGameWrapperStatus,
+    migrateSingleEntryToPerGameWrapper,
+    upgradeSingleEntryPerGameWrapper,
+    rollbackSingleEntryFromPerGameWrapper,
+    applyPendingPerGameWrapperUpgrade,
+    processPendingPerGameWrapperUpgrades,
+    migrateLaunchRoutes,
+    inspectVgcShortcut,
     writeCommandResult,
     trimLogs,
     appendLog,

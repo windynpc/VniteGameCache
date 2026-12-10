@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$VnitePluginRoot = "$env:APPDATA\vnite\app\plugins\vnite-game-cache"
 )
 
@@ -10,6 +10,7 @@ $binRoot = Join-Path $packageRoot 'bin'
 
 $requiredFiles = @(
     (Join-Path $pluginSource 'index.js'),
+    (Join-Path $pluginSource 'per-game-wrapper-migration.js'),
     (Join-Path $pluginSource 'package.json'),
     (Join-Path $pluginSource 'manifest.json'),
     (Join-Path $binRoot 'VniteGameCache.Wrapper.exe'),
@@ -36,6 +37,7 @@ if ($null -eq $dotnetCommand) {
 
 New-Item -ItemType Directory -Path $VnitePluginRoot -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $pluginSource 'index.js') -Destination $VnitePluginRoot -Force
+Copy-Item -LiteralPath (Join-Path $pluginSource 'per-game-wrapper-migration.js') -Destination $VnitePluginRoot -Force
 Copy-Item -LiteralPath (Join-Path $pluginSource 'package.json') -Destination $VnitePluginRoot -Force
 Copy-Item -LiteralPath (Join-Path $pluginSource 'manifest.json') -Destination $VnitePluginRoot -Force
 
