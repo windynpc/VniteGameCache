@@ -74,10 +74,11 @@ public static class ArchiveCachePreparer
 
         var parent = Path.GetDirectoryName(cacheRoot)!;
         Directory.CreateDirectory(parent);
-        var stage = Path.Combine(parent, ".vgc-archive-stage-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stage);
+        var stage = Path.Combine(parent, CacheStaging.ArchivePrefix + Guid.NewGuid().ToString("N"));
         try
         {
+            using var lease = CacheStaging.HoldArchiveLease(stage);
+            Directory.CreateDirectory(stage);
             var start = new ProcessStartInfo(sevenZip)
             {
                 UseShellExecute = false,
@@ -98,7 +99,11 @@ public static class ArchiveCachePreparer
             try { await process.WaitForExitAsync(cancellationToken); }
             catch (OperationCanceledException)
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(CancellationToken.None);
+                }
                 throw;
             }
             await output;
@@ -147,7 +152,14 @@ public static class ArchiveCachePreparer
         }
         finally
         {
-            if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true);
+            try
+            {
+                CacheStaging.Delete(stage);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"Archive staging cleanup deferred: {error.Message}");
+            }
         }
     }
 

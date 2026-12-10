@@ -437,6 +437,106 @@ public sealed class CachingTests
     }
 
     [Fact]
+    public void Staging_usage_and_cleanup_include_owned_archive_and_copy_stages()
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateGameOnly();
+        string CreateStage(string name, int bytes, DateTime directoryTime, DateTime? fileTime = null)
+        {
+            var path = Path.Combine(fixture.Root, name);
+            var nested = Directory.CreateDirectory(Path.Combine(path, "nested"));
+            var file = Path.Combine(nested.FullName, "game.bin");
+            File.WriteAllBytes(file, new byte[bytes]);
+            File.SetLastWriteTimeUtc(file, fileTime ?? directoryTime);
+            Directory.SetLastWriteTimeUtc(nested.FullName, directoryTime);
+            Directory.SetLastWriteTimeUtc(path, directoryTime);
+            return path;
+        }
+
+        var old = DateTime.UtcNow.AddHours(-7);
+        var fresh = DateTime.UtcNow.AddHours(-5);
+        var oldArchive = CreateStage(".vgc-archive-stage-" + Guid.NewGuid().ToString("N"), 100, old);
+        var oldCopy = CreateStage(".vgc-stage-" + Guid.NewGuid().ToString("N"), 200, old);
+        var newArchive = CreateStage(".vgc-archive-stage-" + Guid.NewGuid().ToString("N"), 300, fresh);
+        var recentlyWritten = CreateStage(".vgc-archive-stage-" + Guid.NewGuid().ToString("N"), 400, old, fresh);
+        var activeArchive = CreateStage(".vgc-archive-stage-" + Guid.NewGuid().ToString("N"), 500, old);
+        var unrelated = CreateStage(".vgc-archive-stage-personal-backup", 600, old);
+        var readOnly = Path.Combine(oldArchive, "nested", "game.bin");
+        File.SetAttributes(readOnly, File.GetAttributes(readOnly) | FileAttributes.ReadOnly);
+
+        using var lease = CacheStaging.HoldArchiveLease(activeArchive);
+        var options = new CacheCleanupOptions(null, null);
+        try
+        {
+            var plan = fixture.Management.PlanCleanup(options);
+            Assert.Equal(1500, plan.Usage.StagingBytes);
+            Assert.True(Directory.Exists(oldArchive)); // suggestion only
+            var result = fixture.Management.ApplyLruCleanup(options);
+            Assert.Equal("cleaned", result.Status);
+            Assert.Equal(2, result.StagingDirectoriesDeleted);
+            Assert.Equal(300, result.StagingBytesDeleted);
+            Assert.Equal(1200, result.AfterUsage.StagingBytes);
+            Assert.Empty(result.StagingCleanupErrors);
+            Assert.False(Directory.Exists(oldArchive));
+            Assert.False(Directory.Exists(oldCopy));
+            Assert.True(Directory.Exists(newArchive));
+            Assert.True(Directory.Exists(recentlyWritten));
+            Assert.True(Directory.Exists(activeArchive));
+            Assert.True(Directory.Exists(unrelated));
+        }
+        finally
+        {
+            if (File.Exists(readOnly)) File.SetAttributes(readOnly, FileAttributes.Normal);
+        }
+    }
+
+    [Fact]
+    public void Staging_cleanup_leaves_a_tree_with_reparse_points_untouched()
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateGameOnly();
+        var archive = Directory.CreateDirectory(Path.Combine(fixture.Root, ".vgc-archive-stage-" + Guid.NewGuid().ToString("N")));
+        var external = Directory.CreateDirectory(Path.Combine(fixture.Root, "external"));
+        var externalFile = Path.Combine(external.FullName, "data.bin");
+        File.WriteAllText(externalFile, "keep");
+        var localFile = Path.Combine(archive.FullName, "local.bin");
+        File.WriteAllText(localFile, "keep");
+
+        try
+        {
+            var link = Path.Combine(archive.FullName, "linked");
+            if (OperatingSystem.IsWindows())
+            {
+                using var junction = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/d /c mklink /J \"{link}\" \"{external.FullName}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                })!;
+                junction.WaitForExit();
+                Assert.Equal(0, junction.ExitCode);
+            }
+            else
+            {
+                Directory.CreateSymbolicLink(link, external.FullName);
+            }
+            var cutoff = DateTime.UtcNow.AddHours(-7);
+            File.SetLastWriteTimeUtc(localFile, cutoff);
+            Directory.SetLastWriteTimeUtc(archive.FullName, cutoff);
+            File.SetAttributes(localFile, File.GetAttributes(localFile) | FileAttributes.ReadOnly);
+            var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(null, null));
+            Assert.Equal(0, result.StagingDirectoriesDeleted);
+            Assert.True(File.Exists(externalFile));
+            Assert.True((File.GetAttributes(localFile) & FileAttributes.ReadOnly) != 0);
+        }
+        finally
+        {
+            File.SetAttributes(localFile, FileAttributes.Normal);
+        }
+    }
+
+    [Fact]
     public void Lru_apply_deletes_recreatable_game_body_instead_of_full_quarantine()
     {
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 10_000);

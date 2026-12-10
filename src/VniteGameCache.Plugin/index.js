@@ -840,6 +840,9 @@ async function runAutoCacheCleanup(reason) {
       permanently_deleted_mb: Math.round((Number(result.permanently_deleted_bytes) || 0) / 1024 / 1024),
       actual_free_space_increase_mb: Math.round((Number(result.actual_free_space_increase_bytes) || 0) / 1024 / 1024),
       protected_user_data_mb: Math.round((Number(result.protected_user_data_bytes) || 0) / 1024 / 1024),
+      staging_directories_deleted: Number(result.staging_directories_deleted) || 0,
+      staging_bytes_deleted: Number(result.staging_bytes_deleted) || 0,
+      staging_cleanup_errors: result.staging_cleanup_errors || [],
       deleted: result.deleted || [],
       skipped_or_failed: result.skipped_or_failed || [],
       timestamp_utc: new Date().toISOString()

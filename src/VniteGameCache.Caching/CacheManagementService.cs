@@ -56,7 +56,12 @@ public sealed record LruCleanupResult(
     long EstimatedReclaimableBytes,
     IReadOnlyList<CacheCleanupCandidate> Candidates,
     IReadOnlyList<LruCleanupItemResult> Deleted,
-    IReadOnlyList<LruCleanupItemResult> SkippedOrFailed);
+    IReadOnlyList<LruCleanupItemResult> SkippedOrFailed)
+{
+    public int StagingDirectoriesDeleted { get; init; }
+    public long StagingBytesDeleted { get; init; }
+    public IReadOnlyList<string> StagingCleanupErrors { get; init; } = [];
+}
 
 public sealed record QuarantineCleanupItemResult(
     string QuarantineId,
@@ -141,36 +146,43 @@ public sealed class CacheManagementService(
     {
         var beforePlan = PlanCleanup(options);
         var freeBefore = beforePlan.CurrentAvailableFreeSpaceBytes;
-        if (beforePlan.RequiredReleaseBytes <= 0)
+        var (stagesDeleted, stagingBytesDeleted, stagingErrors) = CleanupExpiredStaging();
+        var cleanupPlan = stagesDeleted > 0 ? PlanCleanup(options) : beforePlan;
+        if (cleanupPlan.RequiredReleaseBytes <= 0)
         {
             return new LruCleanupResult(
-                "not_needed",
+                stagesDeleted > 0 ? "cleaned" : stagingErrors.Count > 0 ? "blocked" : "not_needed",
                 true,
                 beforePlan.Usage,
-                beforePlan.Usage,
+                cleanupPlan.Usage,
                 freeBefore,
-                freeBefore,
+                cleanupPlan.CurrentAvailableFreeSpaceBytes,
+                beforePlan.RequiredReleaseBytes,
                 0,
                 0,
+                stagingBytesDeleted,
+                Math.Max(0, cleanupPlan.CurrentAvailableFreeSpaceBytes - freeBefore),
                 0,
-                0,
-                0,
-                beforePlan.Candidates.Sum(candidate => Math.Max(0, candidate.EstimatedReclaimableBytes)),
-                beforePlan.Candidates,
+                cleanupPlan.Candidates,
                 [],
-                []);
+                [])
+            {
+                StagingDirectoriesDeleted = stagesDeleted,
+                StagingBytesDeleted = stagingBytesDeleted,
+                StagingCleanupErrors = stagingErrors
+            };
         }
 
         var deleted = new List<LruCleanupItemResult>();
         var skipped = new List<LruCleanupItemResult>();
         var movedToQuarantineBytes = 0L;
         var protectedUserDataBytes = 0L;
-        var permanentlyDeletedBytes = 0L;
+        var permanentlyDeletedBytes = stagingBytesDeleted;
         var gameRepository = new GameRepository(factory);
         var quarantineRepository = new QuarantineRepository(factory);
         var appliedCount = 0;
 
-        foreach (var candidate in beforePlan.Candidates)
+        foreach (var candidate in cleanupPlan.Candidates)
         {
             if (appliedCount >= Math.Max(1, maxItems))
             {
@@ -251,9 +263,9 @@ public sealed class CacheManagementService(
 
         var afterUsage = CalculateUsageStats();
         var freeAfter = availableFreeSpaceProvider(FindPrimaryCacheRoot() ?? AppContext.BaseDirectory);
-        var status = deleted.Count > 0
+        var status = deleted.Count > 0 || stagesDeleted > 0
             ? CleanupTargetReached(options) ? "cleaned" : "partial"
-            : skipped.Count > 0 ? "blocked" : "not_needed";
+            : skipped.Count > 0 || stagingErrors.Count > 0 ? "blocked" : "not_needed";
         return new LruCleanupResult(
             status,
             true,
@@ -266,10 +278,15 @@ public sealed class CacheManagementService(
             protectedUserDataBytes,
             permanentlyDeletedBytes,
             Math.Max(0, freeAfter - freeBefore),
-            beforePlan.Candidates.Sum(candidate => Math.Max(0, candidate.EstimatedReclaimableBytes)),
-            beforePlan.Candidates,
+            cleanupPlan.Candidates.Sum(candidate => Math.Max(0, candidate.EstimatedReclaimableBytes)),
+            cleanupPlan.Candidates,
             deleted,
-            skipped);
+            skipped)
+        {
+            StagingDirectoriesDeleted = stagesDeleted,
+            StagingBytesDeleted = stagingBytesDeleted,
+            StagingCleanupErrors = stagingErrors
+        };
     }
 
     public QuarantineCleanupResult CleanupExpiredQuarantine(int retentionDays)
@@ -499,13 +516,70 @@ public sealed class CacheManagementService(
         return plan.RequiredReleaseBytes <= 0;
     }
 
+    private (int Count, long Bytes, List<string> Errors) CleanupExpiredStaging()
+    {
+        var cutoff = DateTime.UtcNow.AddHours(-6);
+        var count = 0;
+        long bytes = 0;
+        var errors = new List<string>();
+        var games = new GameRepository(factory).List();
+        foreach (var stage in EnumerateManagedStages(games))
+        {
+            try
+            {
+                if (CacheStaging.Delete(stage, cutoff) is not { } removedBytes) continue;
+                count++;
+                bytes += removedBytes;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                errors.Add($"{Path.GetFileName(stage)}: {error.Message}");
+            }
+        }
+
+        return (count, bytes, errors);
+    }
+
+    private static IEnumerable<string> EnumerateManagedStages(IReadOnlyList<GameRecord> games)
+    {
+        var cacheRoots = games.Select(game => game.CacheRoot)
+            .Where(root => !string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
+            .Select(Path.GetFullPath)
+            .ToArray();
+        var protectedRoots = cacheRoots.Concat(games.Select(game => game.SourceRoot)
+            .Where(root => !string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
+            .Select(Path.GetFullPath)).ToArray();
+        var parents = cacheRoots.Select(Path.GetDirectoryName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var parent in parents)
+        {
+            string[] directories;
+            try
+            {
+                if (!IsSafeManagedDirectoryTarget(parent) || !CacheStaging.IsUnlinkedDirectory(parent)) continue;
+                directories = Directory.GetDirectories(parent, ".vgc-*", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var stage in directories)
+            {
+                if (!CacheStaging.IsStageName(Path.GetFileName(stage)) || IsReparsePoint(stage)) continue;
+                if (protectedRoots.Any(root => IsSubPathOf(stage, root) || IsSubPathOf(root, stage))) continue;
+                yield return stage;
+            }
+        }
+    }
+
     private CacheUsageStats CalculateUsageStats()
     {
         var activeCacheBytes = 0L;
         var inProgressBytes = 0L;
         var stagingBytes = 0L;
         var seenStagingRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var game in new GameRepository(factory).List())
+        var games = new GameRepository(factory).List();
+        foreach (var game in games)
         {
             if (Directory.Exists(game.CacheRoot) && IsSafeManagedDirectoryTarget(game.CacheRoot))
             {
@@ -531,6 +605,11 @@ public sealed class CacheManagementService(
         foreach (var stagingRoot in seenStagingRoots.Where(Directory.Exists))
         {
             stagingBytes += DirectoryStats(stagingRoot).TotalBytes;
+        }
+
+        foreach (var stage in EnumerateManagedStages(games))
+        {
+            stagingBytes += DirectoryStats(stage).TotalBytes;
         }
 
         var quarantineBytes = new QuarantineRepository(factory).ListActive()
