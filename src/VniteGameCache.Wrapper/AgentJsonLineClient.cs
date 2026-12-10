@@ -14,7 +14,14 @@ public sealed class AgentJsonLineClient(string? agentPath, string? dotnetPath, s
         try
         {
             var resolvedAgentPath = ResolveAgentPath(agentPath);
-            var args = new List<string> { "runtime-state", "--game-id", launchRequest.GameId, "--state", state };
+            using var wrapper = Process.GetCurrentProcess();
+            var args = new List<string>
+            {
+                "runtime-state", "--game-id", launchRequest.GameId, "--state", state,
+                "--session-id", launchRequest.RequestId.ToString(),
+                "--wrapper-pid", wrapper.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--wrapper-started-ticks", wrapper.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            };
             if (processId is not null)
             {
                 args.Add("--process-id");

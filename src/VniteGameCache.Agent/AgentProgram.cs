@@ -27,6 +27,11 @@ public static class AgentProgram
             return await RuntimeStateCliAsync(args);
         }
 
+        if (args.Length > 0 && args[0] is "runtime-sessions" or "runtime-recover")
+        {
+            return await RuntimeRecoveryCliAsync(args);
+        }
+
         if (args.Length > 0 && args[0].Equals("library-dry-run", StringComparison.OrdinalIgnoreCase))
         {
             return await LibraryDryRunCliAsync(args);
@@ -497,6 +502,25 @@ public static class AgentProgram
             return 10;
         }
 
+        if (ReadOption(args, "--session-id") is { } sessionId)
+        {
+            if (!Guid.TryParse(sessionId, out _) ||
+                !int.TryParse(ReadOption(args, "--wrapper-pid"), out var wrapperPid) || wrapperPid <= 0 ||
+                !long.TryParse(ReadOption(args, "--wrapper-started-ticks"), out var startedTicks) ||
+                startedTicks <= 0 || startedTicks > DateTimeOffset.MaxValue.Ticks)
+            {
+                await Console.Error.WriteLineAsync("Invalid Wrapper session identity.");
+                return 10;
+            }
+
+            var sessions = new WrapperRuntimeRepository(factory);
+            var session = new WrapperRuntimeSession(gameId, sessionId, wrapperPid, new DateTimeOffset(startedTicks, TimeSpan.Zero));
+            var updated = status == CacheStatus.Running ? sessions.Start(session) : sessions.Complete(session);
+            await WriteJsonAsync(new { status = updated ? "updated" : "noop", game_id = gameId });
+            return 0;
+        }
+
+
         var now = DateTimeOffset.UtcNow;
         repository.Update(game with
         {
@@ -511,6 +535,28 @@ public static class AgentProgram
             cache_status = status.ToString(),
             process_id = ReadOption(args, "--process-id")
         });
+        return 0;
+    }
+
+    private static async Task<int> RuntimeRecoveryCliAsync(string[] args)
+    {
+        var gameId = ReadOption(args, "--game-id");
+        var databasePath = ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath();
+        var sessions = new WrapperRuntimeRepository(new SqliteConnectionFactory(new DatabaseOptions(databasePath)));
+        if (args[0] == "runtime-sessions")
+        {
+            await WriteJsonAsync(sessions.ListRunning(gameId).Select(session => new
+            {
+                game_id = session.GameId, session_id = session.SessionId
+            }));
+            return 0;
+        }
+
+        gameId = RequireOption(args, "--game-id");
+        var sessionId = RequireOption(args, "--session-id");
+        var current = sessions.ListRunning(gameId).SingleOrDefault(session => session.SessionId == sessionId);
+        var recovered = current is not null && WrapperRuntimeRecovery.TryRecover(sessions, current, WrapperRuntimeRecovery.Probe);
+        await WriteJsonAsync(new { status = recovered ? "recovered" : "noop", game_id = gameId });
         return 0;
     }
 

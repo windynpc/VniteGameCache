@@ -137,6 +137,22 @@ try {
   await runTransactionAndPluginTests(root, binV1, binV2)
   await runCodexReviewRegressionTests(root, binV1, binV2)
 
+  const { recoverStoppedRuntimeSession } = require('../src/VniteGameCache.Plugin/index.js').__test
+  const session = { game_id: 'fixture', session_id: 'old' }
+  const calls = []
+  const recover = async (candidate) => calls.push(candidate.session_id)
+  assert.strictEqual(await recoverStoppedRuntimeSession(session, () => true, async () => 'stopped', recover), true)
+  for (const state of ['running', 'unknown']) {
+    assert.strictEqual(await recoverStoppedRuntimeSession(session, () => true, async () => state, recover), false)
+  }
+  let sameLaunch = true
+  assert.strictEqual(await recoverStoppedRuntimeSession(session, () => sameLaunch, async () => {
+    sameLaunch = false // game:launched while the stopped probe is pending
+    return 'stopped'
+  }, recover), false)
+  assert.strictEqual(await recoverStoppedRuntimeSession(session, () => false, async () => 'stopped', recover), false)
+  assert.deepStrictEqual(calls, ['old'])
+
   console.log('plugin-per-game-wrapper-migration.test.js: all assertions passed')
 } finally {
   fs.rmSync(root, { recursive: true, force: true })

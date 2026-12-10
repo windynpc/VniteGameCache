@@ -29,6 +29,7 @@ let savePathCommandRunning = false
 const eventSubscriptions = []
 const lifecycleSubscriptions = []
 const activeRunningGameIds = new Set()
+const pendingRuntimeRecovery = new Map()
 const deferredUpgradeTimers = new Map()
 const DEFAULT_DEFERRED_UPGRADE_DELAY_MS = 1500
 
@@ -202,6 +203,10 @@ async function activate(api) {
   })
 
   registerPerGameWrapperLifecycleListeners(api)
+  listRuntimeSessions().then((sessions) => {
+    if (apiRef !== api) return
+    for (const session of sessions) scheduleRuntimeRecovery(session.game_id, [session])
+  }).catch((error) => log('runtime_recovery_startup_failed', { error: error.message }))
   processPendingPerGameWrapperUpgrades().catch(async (error) => {
     await log('per_game_wrapper_pending_upgrade_startup_failed', { error: error.message })
   })
@@ -286,6 +291,8 @@ async function deactivate(api) {
   }
   deferredUpgradeTimers.clear()
   activeRunningGameIds.clear()
+  for (const ticket of pendingRuntimeRecovery.values()) clearTimeout(ticket.timer)
+  pendingRuntimeRecovery.clear()
   if (autoCleanupInterval) {
     clearInterval(autoCleanupInterval)
     autoCleanupInterval = null
@@ -3843,6 +3850,8 @@ function registerPerGameWrapperLifecycleListeners(api) {
     try {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.add(canonicalId)
+      clearTimeout(pendingRuntimeRecovery.get(canonicalId)?.timer)
+      pendingRuntimeRecovery.delete(canonicalId)
       const pendingTimer = deferredUpgradeTimers.get(canonicalId)
       if (pendingTimer) {
         clearTimeout(pendingTimer)
@@ -3858,6 +3867,7 @@ function registerPerGameWrapperLifecycleListeners(api) {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.delete(canonicalId)
       scheduleDeferredUpgradeForGame(canonicalId)
+      scheduleRuntimeRecovery(canonicalId)
     } catch { /* Ignore non-GUID IDs. */ }
   }
 
@@ -3865,6 +3875,56 @@ function registerPerGameWrapperLifecycleListeners(api) {
   eventBus.on('game:stopped', onGameStopped)
   lifecycleSubscriptions.push(['game:launched', onGameLaunched])
   lifecycleSubscriptions.push(['game:stopped', onGameStopped])
+}
+
+async function listRuntimeSessions(gameId) {
+  const args = await buildPhase6Args('runtime-sessions', { game_id: gameId })
+  const response = await runAgentJson('runtime-sessions', args)
+  if (response.exit_code !== 0 || !Array.isArray(response.result)) {
+    throw new Error('Agent could not list tracked Wrapper sessions')
+  }
+  return response.result
+}
+
+async function recoverStoppedRuntimeSession(session, isCurrent, probe, recover) {
+  if (!isCurrent() || await probe(session.game_id) !== 'stopped' || !isCurrent()) return false
+  await recover(session)
+  return true
+}
+
+function scheduleRuntimeRecovery(gameId, capturedSessions) {
+  if (activeRunningGameIds.has(gameId) || pendingRuntimeRecovery.has(gameId)) return
+  const ticket = {}
+  pendingRuntimeRecovery.set(gameId, ticket)
+  const isCurrent = () => pendingRuntimeRecovery.get(gameId) === ticket && !activeRunningGameIds.has(gameId)
+  // Capture the session before waiting. Agent compares the same token at write time.
+  const initial = capturedSessions ? Promise.resolve(capturedSessions) : listRuntimeSessions(gameId)
+  initial.then((sessions) => {
+    if (!isCurrent()) return
+    ticket.timer = setTimeout(async () => {
+      try {
+        for (const session of sessions) {
+          await recoverStoppedRuntimeSession(session, isCurrent, async (id) => {
+            const paths = getPerGameWrapperPaths(getPerGameWrappersRoot(), id)
+            return (await isSingleGameRunning(id, paths.wrapperExePath)).state
+          }, async (candidate) => {
+            const args = await buildPhase6Args('runtime-recover', { game_id: candidate.game_id })
+            if (!isCurrent()) return
+            const receipt = await runAgentJson('runtime-recover', [...args, '--session-id', candidate.session_id])
+            if (receipt.exit_code !== 0) throw new Error('Agent runtime recovery failed')
+            await log('runtime_recovery_result', { game_id: candidate.game_id, status: receipt.result?.status })
+          })
+        }
+      } catch (error) {
+        await log('runtime_recovery_failed', { game_id: gameId, error: error.message })
+      } finally {
+        if (pendingRuntimeRecovery.get(gameId) === ticket) pendingRuntimeRecovery.delete(gameId)
+      }
+    }, 1500)
+  }).catch(async (error) => {
+    if (pendingRuntimeRecovery.get(gameId) === ticket) pendingRuntimeRecovery.delete(gameId)
+    await log('runtime_recovery_snapshot_failed', { game_id: gameId, error: error.message })
+  })
 }
 
 function unregisterPerGameWrapperLifecycleListeners(api) {
@@ -4138,6 +4198,7 @@ module.exports = {
   activate,
   deactivate,
   __test: {
+    recoverStoppedRuntimeSession,
     getLocalAppDataRoot,
     getPerGameWrappersRoot,
     isPerGameWrapperManagedLocalDoc,
