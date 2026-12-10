@@ -5,9 +5,9 @@
 ## 项目入口
 
 - 仓库 https://github.com/windynpc/VniteGameCache
-- 已核对的本地检出 `E:\AI\projects\VniteGameCache`
+- 已核对的本地检出 `共享源码仓库`
 - 本地 `main` 的 HEAD 是 `fc36dbc`，已知发布基线是 `v0.2.10-beta.1`。先记录实际分支和提交。原检出的研究记录已迁入共享检出的 `docs/research`。
-- 从 `README.md`、`CONTRIBUTING.md`、`VniteGameCache.sln` 和仓库已有 CI 配置开始。部署目录历史位置为 `E:\VniteGameCache_Project\dist\current\bin`，检查时区分源码、构建产物和实际安装。
+- 从 `README.md`、`CONTRIBUTING.md`、`VniteGameCache.sln` 和仓库已有 CI 配置开始。部署目录历史位置为 `<本机部署根目录>\dist\current\bin`，检查时区分源码、构建产物和实际安装。
 
 ## 第一轮接手
 
@@ -25,14 +25,14 @@
 ## 第二维护者接手与进展回执（2026-11-27）
 
 ### 1. 基线验证（`main` @ `fc36dbc`）
-- 独立检出目录：`E:\AI\projects\VniteGameCache`（部署目录 `E:\VniteGameCache_Project\dist\current\bin` 与生产库未触碰）。
+- 独立检出目录：`共享源码仓库`（部署目录 `<本机部署根目录>\dist\current\bin` 与生产库未触碰）。
 - 工具链：.NET SDK `8.0.423`、Node.js `v24.6.0`、npm `11.5.1`、7-Zip `26.01 (x64)`。
 - Release 构建：`dotnet build VniteGameCache.sln -c Release --no-restore` 通过（0 警告、0 错误）。
 - .NET 测试：`dotnet test VniteGameCache.sln -c Release --no-build` 全部通过（**149 通过 / 0 失败 / 0 跳过**）。
 - 插件验证：`src\VniteGameCache.Plugin` 下 `npm test` 与 `npm run build` 均退出码 0。
 
 ### 2. 新增：NAS 目录 → ZIP 只读预览（已修复 SQLite 只读并合入 `main`）
-- 工作树与分支：`E:\AI\projects\VniteGameCache-wt-dir-to-zip-preview`（`feat/dir-to-zip-dry-run`，提交 `7e35950` + `f0641d6`，已合并入本地 `main`，尚未推送远端）。
+- 工作树与分支：`独立预览工作树`（`feat/dir-to-zip-dry-run`，提交 `7e35950` + `f0641d6`，已合并入本地 `main`，尚未推送远端）。
 - 新增实现：
   - `src\VniteGameCache.LibraryImport\DirectoryToZipMigrationPreview.cs`：纯只读评估目录识别、容量与最低剩余空间核算、目标 ZIP 与跨源根命名冲突、输出目录重叠、ReparsePoint 跳过、存档/配置可变数据检测、非空缓存与可逆性提示。
   - `src\VniteGameCache.Persistence\Sqlite.cs` 与 `ArchiveSourceRepository.cs`：`DatabaseOptions` 增加 `ReadOnly = true` 模式（`SqliteOpenMode.ReadOnly` + `PRAGMA query_only = ON`，不创建目录、不切 WAL/synchronous）；无 `archive_sources` 表的旧库安全返回空集合。
@@ -43,3 +43,147 @@
 - 已安装控制台与日常 Vnite 生产库的真实界面验收；
 - 真实 RAR 游戏样本与 NAS → SSD 大包传输/解压性能；
 - Vnite“停止游戏”按钮对 MTool BAT 模板及 `MTool_Game.exe` 派生进程树的端到端实测。
+
+---
+
+## 底座收口与部署／验收状态更新（2026-12-09）
+
+### 1. 构建入口、发布边界与当前部署快照（`3bfc44e`）
+- **唯一源码与构建入口**：`共享源码仓库`。严禁使用历史部署目录中的旧源码 `<本机部署根目录>\src` 进行编译。
+- **本机部署与远端推送分离**：本机自用部署（从明确的本地提交导出并构建）与推送 GitHub（`origin/main`）属于两个独立动作；向远端推送仍须按当次任务明确授权执行。
+- **当前运行部署快照**：`<本机部署根目录>\dist\current\bin` 已于 2026-12-08 替换为基于提交 `3bfc44e`（版本号沿用 `0.2.10-beta.1`）重新构建的 Agent、ControlPanel、Wrapper 及配套 DLL；部署前旧版 `bin` 备份于 `<本机部署根目录>\dist\bin-backup-before-3bfc44e-f61524e5`。Vnite 插件（`index.js` SHA-256 前缀 `8DD44F17DF67`）、MTool 与生产 SQLite 数据库未受本次 `bin` 替换改动。
+- **独立校验清单**：当前 `bin` 部署快照的独立校验文件位于 `<本机部署根目录>\dist\current\SHA256SUMS.bin-3bfc44e.txt`（纳入 `bin/` 下 65 个有效运行文件，排除 33 个历史 `*.bak-*` 文件，合计 98 个文件；生成后已回读复验 65/65 匹配、0 不匹配、0 缺失）。外层既有 `SHA256SUMS.txt`（2026-10-30）不适用于校验本套 `3bfc44e` 快照。
+- **组装方式差异与后续约定**：`3bfc44e` 本次采用“复制旧 `dist\current\bin` 并覆盖重建组件”的方式组装，因此历史 `*.bak-*` 文件仍留在当前 `bin/` 中（非本次重建的运行时依赖与配套文件亦沿用自上一版部署）。后续更新应改为从干净的发布产物目录组装，先核对运行时依赖、启动器与配置齐全后再执行整目录切换。
+
+### 2. 历史目录与私有研究记录登记（暂不搬动）
+- **旧版源码目录**：`<本机部署根目录>\src`（冻结于 2026-10-30；仅登记位置，暂不搬动）。
+- **历史 `.bak-*` 备份文件**：`<本机部署根目录>\dist\current\bin` 下 33 个、`<本机部署根目录>\dist\current\plugin` 下 4 个，共 37 个（仅登记位置，暂不搬动）。
+- **研究记录边界**：共享仓库已将误拷为单文件的 `docs/research` 恢复为规范目录 `docs/research/2026-10-30-single-game-record-delete-ux.md`（移位前后 SHA-256 校验一致）。`<本机部署根目录>\docs\research\` 下的其余 45 篇原始调研与验收记录包含本机路径与具体游戏名，继续仅保留在本机私有目录，不迁入共享 Git 仓库。
+
+### 3. 停止按钮与 MTool 实测状态（历史实测与 Vnite 4.15.0 待测分列）
+- **2026-10-23 历史实测（已复现，未通过）**：在旧版 Vnite 上对已就绪缓存、经 `TranslationPreferred` 回退到 `MTool_Game.exe` 的样本执行停止测试时，Wrapper 已成功附加 Windows Job Object；用户点击 Vnite「停止游戏」后，按钮切回「开始游戏」并记录 `game:stopped`（source `monitor`），但 Wrapper 与 `MTool_Game.exe` 均未退出。随后仅手动结束目标 Wrapper 进程，`MTool_Game.exe` 随之退出。该结果证明 Job Object 清理机制对已附加进程有效，当时故障点在于 Vnite 点击停止后未终止 Wrapper（完整原始记录存本机私有目录 `<本机部署根目录>\docs\research\2026-10-23-vnite-stop-button-real-retest.md`）。
+- **Vnite 4.15.0 下一轮实机待测（第一优先级，先于目录→ZIP 批量迁移）**：在 Vnite 4.15.0 上优先使用两款已接管游戏复测：① 启动游戏 A 后，Vnite 是否将会话正确归属到 A；② 点击「停止游戏」时，这一局对应的 Wrapper PID 是否真的退出。仅当确认 Wrapper 已退出而游戏进程仍在运行时，才继续排查 Job Object；否则优先核查 Vnite 停止命令及 `monitorMode=process` / `monitorPath=VniteGameCache.Wrapper` 的匹配链路。
+- **其余未验证范围**：`archive-migration-dry-run` 目前仅在隔离目录与测试库完成验证（尚未在真实 NAS 游戏库执行）；真实 RAR 样本、NAS → SSD 大包传输/解压耗时，以及已安装控制台的真实界面验收仍待后续进行。
+
+---
+
+## P0 实测回执：Vnite 4.15.0 停止按钮与 Wrapper PID（2026-12-09）
+
+- **测试环境与监听模式**：Vnite `4.15.0` 使用**普通监控器（Polling monitor，界面显示「监控器：普通」，非增强模式）**；两个已接管、缓存 `Ready` 的样本条目均为 `launcher.mode = file`、`monitorMode = process`、`monitorPath = VniteGameCache.Wrapper`。
+- **实测结果（两个样本均复现，不外推全库）**：
+  - **样本 A（MTool BAT + `MTool_Game.exe`）**：点击「开始游戏」后，Vnite 创建了对应游戏会话并启动计时；Wrapper 成功附加 Job Object（`Assigned processes: 2`，覆盖 6 个 `nw.exe` 与 `MTool_Game.exe`）。点击 Vnite「停止游戏」后，按钮切回「开始游戏」，`app.log` 记录 `Game ... Exit` 与 `game:stopped (source: monitor)`，但本局 Wrapper 与全部 7 个子进程均仍存活，SQLite 仍为 `Running`。随后**仅单杀本局 Wrapper PID**，7 个子进程在 3 秒内全部退出，`Agent.exe runtime-state` 将状态恢复为 `Ready`。
+  - **样本 B（非 MTool · Direct 对照样本）**：同为点击「开始游戏」后创建会话并计时，Wrapper 附加 Job Object（`Assigned processes: 1`，覆盖 `Game.exe`）。点击 Vnite「停止游戏」后，按钮切回「开始游戏」并记录 `game:stopped (source: monitor)`，但本局 Wrapper 与 `Game.exe` 仍存活。随后**仅单杀本局 Wrapper PID**，`Game.exe` 立即退出，状态恢复为 `Ready`。
+  - **结论**：两个样本上的 Windows Job Object 均正常工作，可将其从这两个样本的首要排查项中移开。
+- **源码边界与独立设计问题**：
+  - 启动后计时归属正确，只说明 Vnite 为该游戏创建了会话；实测期间 `app.log` 未出现 `[Game] Updated active game info` 记录（即 `session.processStarted` 未被触发）。
+  - 静态核对 Vnite `4.15.0` `app.asar` 与插件 `index.js`：Vnite `match(path)` 按含 `.exe` 的文件名（或精确完整路径）查表，而插件写入的是不含 `.exe` 的 `VniteGameCache.Wrapper`；不过本轮未直接拦截运行期传给 `native.terminateProcesses` 的实际参数。
+  - 独立设计约束：Vnite `4.15.0` 使用 `Map<normalizedMonitorPath, gameId>` 存储 `known`，因此不能简单把全库所有游戏的 `monitorPath` 统一改为 `VniteGameCache.Wrapper.exe`（会造成键覆盖冲突）。
+- **下一步验证路线**：
+  - **优先验证路线 A（两条隔离测试条目）**：为各自 Wrapper 提供**唯一的实际可执行文件路径**（仅 `.lnk` 名称不同不算通过），确认 Vnite 监控器上报的是这两个不同路径，并分别验证「正常退出会停止计时」与「双开时点停止只结束目标条目 Wrapper、另一条目会话与进程不受影响」。
+  - **暂缓路线 B**：`game:stopped` 仅表示会话结束事件，无法确认是用户主动点击了「停止」，且迟到事件可能误杀同一款游戏的新一局。
+
+---
+
+## 路线 A 隔离沙盒验证回执（2026-12-10）
+
+- **测试环境与监听模式**：便携版 Vnite `4.15.0`（普通监控器 `Polling monitor` / 界面「监控器：普通」，数据库与日志均落在会话隔离沙盒内）。两条隔离 `TestGame` 条目分别指向各自独立的 Wrapper 实际可执行文件路径（`w1\VniteGameCache.Wrapper.exe`、`w2\VniteGameCache.Wrapper.exe`，`monitorMode = file`）。
+- **验证结论（全项通过）**：
+  - **不同路径归属**：便携版 `app.log` 的 `[Game] Updated active game info` 原文分别记录到 `...\w1\vnitegamecache.wrapper.exe` 与 `...\w2\vnitegamecache.wrapper.exe` 两个完整不同路径及其各自 PID，准确绑定至对应条目会话。
+  - **正常退出自动停计时**：`TestGame`（8 秒）自然退出后，Wrapper 与 `TestGame` 全部退出（残留 `0`），`app.log` 自动记录 `Game ... Exit` 与 `game:stopped (source: monitor)`，界面按钮自动回到「开始游戏」。
+  - **双开并发单停互不干扰**：两条条目长驻（300 秒）同时运行（4 个进程同时在线）时，仅点击条目 2「停止游戏」后，条目 2 的 Wrapper 与 `TestGame` 立即退出、`app.log` 仅记录条目 2 的 `Exit` / `game:stopped`，而条目 1 的 Wrapper 与 `TestGame` 仍保持运行。
+- **隔离边界与清理披露**：
+  - 本轮沙盒使用 `TestGame` 验证机制，因此生产环境下的 MTool 链路仍需在可回滚迁移原型验收通过后再做日常实机验证。
+  - 沙盒初始化阶段调用 `index-game` 时曾向默认 `%LOCALAPPDATA%\VniteGameCache\manifests` 写入 2 个临时测试文件（`11111111-...json`、`22222222-...json`），收尾时已立即清除；后续沙盒轮次已显式传入 `--manifest-root` / `VGC_MANIFEST_ROOT` 彻底隔离。
+  - 生产 SQLite 主库大小与修改时间前后完全一致（`8,577,024 bytes`、`2026-12-09T16:00:09.8785189Z`）。
+- **下一步**：实现可回滚的每游戏独立 Wrapper 目录迁移原型（同一次构建的文件副本、暂缓硬链接），并完成「迁移两条隔离条目 → 双开单停 → 升级 Wrapper → 双开单停 → 恢复旧启动配置并验证可启动」五阶段端到端验收。
+
+---
+
+## 路线 A 可回滚独立 Wrapper 迁移原型与五阶段 E2E 验收回执（2026-12-10）
+
+### 1. 原型实现与单测基线（`a19744f`）
+- **实现模块**：`src\VniteGameCache.Plugin\per-game-wrapper-migration.js`（纯 Node 内置模块导出 `collectSameBuildRuntimeFiles`、`deployPerGameWrapper`、`readShortcutInfo`、`writeShortcut`、`migrateEntryToPerGameWrapper`、`upgradePerGameWrapper`、`rollbackEntryFromPerGameWrapper`），暂不改动 `index.js` 的生产接管行为。
+- **架构决策**：`docs\decisions.md` 新增 `ADR-058`（每游戏独立目录 + 同一次构建文件副本 + 暂缓硬链接；排除 `ControlPanel*`、`TestGame*`、`*.pdb`、`*.bak*`、`integrations/` 与非 `win-x64` 运行时）。
+- **每游戏目录占用**：单游戏仅复制 **24 个运行时文件（4,750,836 bytes，约 4.53 MB；升级后连同 `.vgc-wrapper-manifest.json` 合计 25 个文件 / 4,759,852 bytes）**。
+- **自动化测试**：
+  - `src\VniteGameCache.Plugin`：`npm run build`、`npm test` 全部通过（**5 通过 / 0 失败**，含 `tests\plugin-per-game-wrapper-migration.test.js`）。
+  - `.NET`：`dotnet test VniteGameCache.sln -c Release --no-build` 全部通过（**149 通过 / 0 失败 / 0 跳过**）。
+
+### 2. 便携版 Vnite 4.15.0 五阶段隔离 E2E 验收（全项通过）
+- **沙盒条件**：便携版 Vnite `4.15.0`（普通监控器 `Polling monitor` / 界面「监控器：普通」），两条隔离 `TestGame` 条目（`Proto-1`：`aaaa1111-...`、`Proto-2`：`bbbb2222-...`，`launch_mode_override = Direct`），均通过 `--manifest-root` 将 Agent 清单写入隔离目录。
+- **五阶段实测证据**：
+  1. **阶段 1（Migrate 迁移两条隔离条目）**：通过，`ok: true`，两条条目分别部署独立 Wrapper 副本（`v1` `VniteGameCache.Wrapper.dll` SHA-256 `D963B4F8...`），`.lnk` 指向各自独立 `VniteGameCache.Wrapper.exe`，`monitorMode = file`、`monitorPath` 为各自完整路径，回滚快照（原 `.lnk` 目标、`monitorMode = process`、`monitorPath = VniteGameCache.Wrapper`）写入便携版 `PluginDB`。
+  2. **阶段 2（v1 双开与单停）**：通过。双开启动 `Proto-1`（Wrapper `PID 38940` + TestGame `PID 41156`）与 `Proto-2`（Wrapper `PID 28600` + TestGame `PID 19060`），`app.log` 的 `[Game] Updated active game info` 分别记录到两个不同独立路径及对应 PID。仅点「停止游戏」关闭 `Proto-2` 后，`28600` 与 `19060` 退出并记录 `Game bbbb2222-... Exit` / `game:stopped (source: monitor)`，而 `Proto-1`（`38940` / `41156`）继续运行；再停止 `Proto-1` 后残留进程清零（`0`）。
+  3. **阶段 3（热升级 Wrapper `v1 → v2`）**：通过。仅更新独立 Wrapper 目录副本（`upgraded: true`），两个独立目录中的 `VniteGameCache.Wrapper.dll` SHA-256 均变为 `v2`（`E21E4AC0ADE602FDF067349D203B7D9ABA50B4B35D439CCDB1245B36B38DA31B`），同时 `p1.lnk` / `p2.lnk` 修改时间与体积（`2614 bytes`）及 `monitorPath` 配置保持未改。
+  4. **阶段 4（v2 双开与单停）**：通过。升级后再次并发启动 `Proto-1`（Wrapper `PID 27480` + TestGame `PID 44480`）与 `Proto-2`（Wrapper `PID 38984` + TestGame `PID 45292`），`app.log` 准确归属各自独立路径；仅停止 `Proto-2` 后 `38984` / `45292` 退出而 `27480` / `44480` 保持存活；停止 `Proto-1` 后残留进程清零（`0`）。
+  5. **阶段 5（Rollback 回滚旧配置并验证可启动）**：通过。执行 `rollback` 后，两个独立 `wrappers\<game_id>` 目录全部清除，`p1.lnk` / `p2.lnk` 目标恢复为共享旧版 `shared-bin-v1\VniteGameCache.Wrapper.exe`，`monitorMode` / `monitorPath` 恢复为 `process` / `VniteGameCache.Wrapper`。随后在便携版 Vnite 界面直接启动 `Proto-1`，实测成功拉起共享 `shared-bin-v1\VniteGameCache.Wrapper.exe`（`PID 43244`）与 `TestGame`（`PID 32208`）；终止该 Wrapper PID 后子进程一并退出，残留进程 `0`。
+
+### 3. 隔离审计与下一步边界
+- **生产零触碰审计**：
+  - 沙盒已完整清理，残留 `Vnite*` / `VniteGameCache*` / `TestGame*` 进程为 `0`。
+  - 默认 `%LOCALAPPDATA%\VniteGameCache\manifests` 文件数保持 **19 个（零新增）**，2 个测试清单全部隔离在沙盒目录内。
+  - 生产 SQLite 主库（`%LOCALAPPDATA%\VniteGameCache\data\vnite-game-cache.db`）大小与 `LastWriteTimeUtc` 完全未变（`8,581,120 bytes @ 2026-12-10T01:25:24.3054212Z`）。
+  - `<本机部署根目录>` 与生产 `%APPDATA%\vnite` 均未触碰。
+- **下一步**：本次沙盒使用 `TestGame` 验证原型链路；待用户与 Codex 复核本回执后，再决定面向生产环境的 `index.js` 接入与单一日常 MTool 游戏实机验收。
+
+---
+
+## 路线 A 生产插件接入、打包校验与便携版五项 E2E 回执（2026-12-10）
+
+### 1. Codex 三项前置要求落实
+1. **先存回滚快照，再改快捷方式与回滚先验再删**：
+   - [per-game-wrapper-migration.js](src/VniteGameCache.Plugin/per-game-wrapper-migration.js) 新增 `preparePerGameWrapperMigration`、`migrateEntryTransaction`、`rollbackEntryTransaction`：迁移前先将原始 `local_doc` 与 `.lnk` 元数据以 `state = 'migrating'` 持久化至 `PluginDB`（中途失败重试时保留原始快照不被半迁移状态覆盖）；`GameDB` 写入失败时自动补偿恢复 `.lnk` 与 `GameDB`；回滚先校验原启动目标存在并回读确认 `.lnk` 与 `GameDB` 恢复成功，再删除每游戏独立目录。
+   - 修复空 `Description` 配合 `WindowStyle = 7` 触发 PowerShell AMSI 拦截的问题（`description` 为空时不写入 `$sc.Description`）。
+2. **单条目显式接入与打包安装同步**：
+   - [index.js](src/VniteGameCache.Plugin/index.js) 接入 `per-game-wrapper-migration.js`，提供单条目显式 IPC（`vgc:per-game-wrapper-status` / `migrate` / `upgrade` / `rollback`）与 `per-game-wrapper-request.json` 控制命令，拒绝空值或批量 `game_ids`；并将独立 Wrapper 条目纳入 `migrateLaunchRoutes`、`isWrapperManagedLocalDocComplete` 与 `inspectVgcShortcut` 保护，防止重启或一致性修复误回退为共享 `VniteGameCache.Wrapper`。
+   - `getLocalAppDataRoot()` 新增 `VGC_DATA_ROOT` / `--vgc-data-root=` 支持（未设置时与原 `%LOCALAPPDATA%\VniteGameCache` 完全一致）。
+   - [build-release.ps1](scripts/build-release.ps1) 与 [install-vnite-plugin.ps1](scripts/install-vnite-plugin.ps1) 已同步打包、校验并安装 `per-game-wrapper-migration.js`。
+3. **运行中停机延迟升级**：
+   - `upgradePerGameWrapperSafe` 与 `index.js` 生命周期监听（`game:launched` / `game:stopped` + 启动兜底扫描）实现运行中自动返回 `deferred = true` 并登记待升级队列，待目标游戏退出后自动补升级。
+
+### 2. 单测与正式打包验证
+- **插件测试**：`src\VniteGameCache.Plugin` 下 `npm test` 与 `npm run build` 全部通过（**5 套件全绿**，[plugin-per-game-wrapper-migration.test.js](tests/plugin-per-game-wrapper-migration.test.js) 覆盖先存快照、中途写入失败补偿与重试、回滚失败保护、运行中延迟升级及 `index.js` 模拟 Vnite API 集成）。
+- **.NET 测试**：`dotnet test VniteGameCache.sln -c Release` 全部通过（**155 通过 / 0 失败 / 0 跳过**）。
+- **正式安装包校验**：运行 `scripts\build-release.ps1` 生成 `VniteGameCache-v0.2.10-beta.1-win-x64.zip`（SHA-256 `119228986B9D8196D18FF91525E8D185C251889782B403055347E00A869B7D90`）；核对 `SHA256SUMS.txt` 中 `plugin/per-game-wrapper-migration.js`（`A6278A2FECB5D95156C7E54FFB7D5AFBEDC624C0D4DD3433EA21E4BFA675DCB9`）匹配；使用 `scripts\install-vnite-plugin.ps1` 安装至便携版沙盒并通过 `node require(.../index.js)` 加载验证。
+
+### 3. 正式打包插件便携版 Vnite 4.15.0 E2E（全项通过）
+- **Check A（单条目显式迁移）**：通过 `per-game-wrapper-request.json` 仅迁移 `Pkg-1`（`cccc1111-...`），确认 `Pkg-2`（`dddd2222-...`）独立目录未生成；随后显式迁移 `Pkg-2`。干净发布产物每游戏仅 **18 个运行时文件 / 3,017,009 bytes（约 2.88 MB）**，`v1` `VniteGameCache.Wrapper.dll` SHA-256 为 `52E9A4DF...`。
+- **Check B（`v1` 双开与单停）**：并发启动 `Pkg-1`（Wrapper `2140` + TestGame `40912`）与 `Pkg-2`（Wrapper `39868` + TestGame `24220`），`app.log` 分别记录两条独立路径；仅停止 `Pkg-2` 后 `39868`/`24220` 退出并记录 `game:stopped`，`Pkg-1` 保持存活。
+- **Check C（运行中延迟升级 + 退出后自动补升级）**：`Pkg-1` 运行期间提交 `upgrade`（指向 `v2` `BBA52432...`），插件返回 `status: "deferred"`、`reason: "game_running"` 且 `Wrapper.dll` 仍为 `v1`；随后在 Vnite 界面停止 `Pkg-1`，残留进程清零且插件自动触发 `per_game_wrapper_deferred_upgrade_applied`，`Pkg-1` `Wrapper.dll` 变为 `v2`（`BBA52432...`）；对已停机的 `Pkg-2` 执行 `upgrade` 则立即完成升级。
+- **Check D（重启持久化 + `v2` 启停）**：重启便携版 Vnite 后 `status` 确认 `Pkg-1` 仍为 `is_per_game_managed: true`、`state: "migrated"`、`v2` 哈希（未被 `activate` 回退）；界面以 `v2` 拉起 `Pkg-1`（Wrapper `7084` + TestGame `35444`）并正常停止清零。
+- **Check E（回滚与旧版共享启动验证）**：执行 `rollback` 后，`wrappers\cccc1111-...` 被清除、`p1.lnk` 恢复指向共享 `bin\VniteGameCache.Wrapper.exe`、`monitorMode/monitorPath` 恢复为 `process/VniteGameCache.Wrapper`；界面拉起 `Pkg-1` 成功启动共享 `Wrapper.exe`（`42560`）与 `TestGame`（`18384`），单杀该 Wrapper PID 后子进程一并退出，残留 `0`。
+
+### 4. 隔离审计与待办边界
+- **未部署，未发现生产业务数据变更**：本轮**未部署**至 `<本机部署根目录>` 或生产 `%APPDATA%\vnite`，亦未推送 GitHub。沙盒收尾后残留进程为 `0`；默认 `%LOCALAPPDATA%\VniteGameCache\manifests` 保持 **19 个**、生产 SQLite（`8,589,312 bytes @ 2026-12-10T01:58:21.8179064Z`）与 `config\settings.json`（`575 bytes @ 2026-12-09T15:59:12.5865638Z`）在测试前后完全一致。**日志例外**：沙盒运行 Wrapper 时按默认配置向 `%LOCALAPPDATA%\VniteGameCache\logs\20261210.jsonl` 写入了几条沙盒运行日志，不涉及业务数据变更。
+- **下一步**：待 Codex 与用户复核本回执并批准部署后，更新本地运行插件与二进制，再用一款日常 MTool 游戏完成实机体验验收（正常退出停计时、点「停止」结束本局、回滚后仍可按原方式启动）。
+
+---
+
+## Codex 复核问题修复回执（2026-12-10）
+
+- **1. 修复已迁移条目时保留首次回滚快照**：`preparePerGameWrapperMigration` 在 `existingBackup && existingBackup.local_doc` 存在时（含 `state === 'migrated'`）始终保留首次迁移前的 `local_doc` 与 `original_shortcut`；`already_migrated` 快检同步核对独立目录 `VniteGameCache.Wrapper.exe` 与 `VniteGameCache.Wrapper.dll` 存在性，确保快捷方式损坏或文件缺失时触发修复而不污染回滚快照。
+- **2. 进程探测失败闭环保护与旧版共享 Wrapper 检测**：
+  - `probeWrapperProcessState` 改为三态返回（`running` / `stopped` / `unknown`）：`Get-CimInstance` 查询失败、异常或候选进程信息不可读时返回 `unknown`，`migrateEntryTransaction` 与 `rollbackEntryTransaction` 拒绝执行（`PROCESS_STATE_UNKNOWN`），`upgradePerGameWrapperSafe` 返回 `deferred`（`reason: 'process_probe_failed'` / `'process_state_unknown'`）。
+  - 同时按命令行 `--game-id` 匹配正在运行的旧版共享 `VniteGameCache.Wrapper.exe` / `dotnet.exe`，防止插件重载前已启动的共享 Wrapper 在首次迁移时被误判为已停机。
+- **回归测试**：[plugin-per-game-wrapper-migration.test.js](tests/plugin-per-game-wrapper-migration.test.js) 新增「迁移成功 → 损坏 `.lnk` 与删除 DLL → 修复 → 回滚恢复旧入口」、「进程探测异常 (`unknown`) 闭环推迟/拒绝」及「共享 Wrapper 按 `--game-id` 识别运行中」三组用例；插件 5 套件与 .NET 155 项测试全部通过。
+
+
+---
+
+## 路线 A 本机 MTool 验收与运行态收尾（2026-12-10）
+
+- 首次单条目生产试点（`be204ea`，Vnite 4.15.0 普通监控器）：正常关闭游戏及 MTool 窗口后，Wrapper 自行收尾，Vnite 自动结束计时。点击 Vnite「停止游戏」时，本局 Wrapper、MTool 及游戏进程均退出，但 SQLite 仍显示 `Running`。显式回滚后，已验证同一条目能用原共享 Wrapper 启动 MTool；正常退出后 SQLite 恢复 `Ready`，手动结束了 Vnite 旧监听留下的会话。
+- 修复提交 `530de04` 复用既有 `launch_sessions` 记录 Wrapper 会话 ID、PID 与启动时间。停止事件与激活兜底只处理有会话身份的记录，进程状态未知时跳过。Agent 再核验进程，事务只更新仍归属于同一会话的 `Running` 状态。旧版本留下且无会话身份的 `Running` 记录不自动推断。
+- 干净发布包 ZIP SHA-256 为 `993DC57085229EC6A194140A356B9172607019699EE0BF206EEA954EC6BD8CFE`。插件 5 套件及 .NET 156 项通过。已备份旧运行目录与插件，部署后回读独立清单 `dist/current/SHA256SUMS.local-530de04.txt`，35 项匹配。仅重新迁移同一 MTool 样本，对照条目仍使用共享 Wrapper。
+- 生产补测：Vnite 点击「停止游戏」后，本局跟踪的 9 个 PID 全部退出，Vnite 停止计时，SQLite 在 Vnite 记录退出后约 3.7 秒恢复 `Ready`，插件回执为 `recovered`。第二次停止后约 1.7 秒重开同一条目，新 Wrapper 与新会话身份均已确认，在延迟收尾窗口过去后仍为 `Running`。最后点停止，约 3.8 秒后恢复 `Ready`，无样本相关进程残留。
+- 验收后样本保留独立 Wrapper，回滚快照仍可用。未扩大迁移或推送，压缩包暂存清理另行推进。
+
+
+---
+
+## P0 2.1 压缩包暂存回收（2026-12-10）
+
+- 只在已登记缓存目录的安全父目录识别带 32 位 GUID 后缀的两类 VGC 暂存目录，计入 `StagingBytes`。既有 `Staging` 和 `.staging` 继续统计。自动与手动 LRU 应用入口会先回收超过 6 小时的暂存，再按释放后的用量决定是否清理游戏缓存。建议入口保持只读。
+- 回收跳过活跃提取租约、近期写入、与已登记源目录或缓存重叠的路径，以及根或子树包含重解析点的目录。先核对整棵树，再清除普通文件的只读属性并删除。归档解压的失败／取消收尾复用同一删除逻辑。
+- 隔离回归覆盖两类目录统计、超龄回收、近期目录及近期写入保留、活跃租约、只读文件删除、非 VGC 目录和重解析点保护。.NET 158 项与插件 5 套件全通过。
+- 本轮仅本地提交。当前生产部署保持原样。历史待推提交中仍有本机布局路径，统一推送前需处理历史记录及当前路线图中的路径。
