@@ -272,7 +272,8 @@ public static class AgentProgram
                 gameRepository.Update(latestGame with {
                     CacheStatus = archiveSource is null ? latestGame.CacheStatus : CacheStatus.Ready,
                     CacheSizeBytes = archiveSource is null ? latestGame.CacheSizeBytes : archiveSource.ExpandedBytes,
-                    LastCacheRefreshUtc = archiveSource is null ? latestGame.LastCacheRefreshUtc : now,
+                    LastCacheRefreshUtc = archiveSource is not null && cacheResult.Status == CacheResultStatus.Success
+                        ? now : latestGame.LastCacheRefreshUtc,
                     LastPlayedUtc = now, UpdatedUtc = now
                 });
 

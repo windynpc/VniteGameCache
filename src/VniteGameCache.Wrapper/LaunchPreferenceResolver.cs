@@ -63,15 +63,17 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
         string gameId,
         string cacheExecutablePath,
         string cacheWorkingDirectory,
-        VgcSettings settings)
+        VgcSettings settings, string? selectedEntry = null, bool entryExplicitlySelected = false)
     {
         var executablePath = Path.GetFullPath(cacheExecutablePath);
         var workingDirectory = Path.GetFullPath(cacheWorkingDirectory);
         return VgcSettingsStore.ParseLaunchMode(settings.DefaultLaunchMode) switch
         {
-            VgcLaunchMode.TranslationPreferred => ResolveTranslation(executablePath, workingDirectory),
-            VgcLaunchMode.MTool => ResolveMTool(gameId, executablePath, workingDirectory, settings.MToolExecutablePath),
-            _ => Direct(executablePath, workingDirectory, "直接启动：使用数据库记录的缓存可执行文件。")
+            VgcLaunchMode.TranslationPreferred => ResolveTranslation(executablePath, workingDirectory, selectedEntry: selectedEntry),
+            VgcLaunchMode.MTool => ResolveMTool(gameId, executablePath, workingDirectory, settings.MToolExecutablePath, selectedEntry, entryExplicitlySelected),
+            _ => Direct(selectedEntry ?? executablePath,
+                selectedEntry is not null && !PathsEqual(selectedEntry, executablePath)
+                    ? Path.GetDirectoryName(selectedEntry) ?? workingDirectory : workingDirectory, "直接启动：使用数据库记录的缓存可执行文件。")
         };
     }
 
@@ -118,7 +120,7 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
         return candidates?.Path ?? (File.Exists(mtoolGameExecutable) ? mtoolGameExecutable : executablePath);
     }
 
-    public MToolBatchTemplate? FindMToolTemplate(string cacheWorkingDirectory)
+    public MToolBatchTemplate? FindMToolTemplate(string cacheWorkingDirectory, string? selectedBatch = null)
     {
         var workingDirectory = Path.GetFullPath(cacheWorkingDirectory);
         if (!Directory.Exists(workingDirectory))
@@ -130,6 +132,10 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
             .OrderBy(path => BatchPriority(Path.GetFileName(path)))
             .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        if (selectedBatch is not null)
+        {
+            batchFiles = new[] { selectedBatch }.Concat(batchFiles.Where(path => !PathsEqual(path, selectedBatch))).ToArray();
+        }
 
         foreach (var batchPath in batchFiles)
         {
@@ -163,10 +169,10 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
         return null;
     }
 
-    private ResolvedLaunchPlan ResolveTranslation(string executablePath, string workingDirectory, string? prefix = null)
+    private ResolvedLaunchPlan ResolveTranslation(string executablePath, string workingDirectory, string? prefix = null, string? selectedEntry = null)
     {
-        var translatedPath = SelectPreferredTranslationExecutable(executablePath);
-        if (PathsEqual(translatedPath, executablePath))
+        var translatedPath = selectedEntry ?? SelectPreferredTranslationExecutable(executablePath);
+        if (selectedEntry is null && PathsEqual(translatedPath, executablePath))
         {
             return Direct(executablePath, workingDirectory, $"{prefix}未找到与当前主程序配对的翻译 EXE，使用原缓存可执行文件。".Trim());
         }
@@ -188,11 +194,18 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
         string gameId,
         string executablePath,
         string workingDirectory,
-        string? configuredMToolExecutablePath)
+        string? configuredMToolExecutablePath, string? selectedEntry, bool entryExplicitlySelected)
     {
-        var template = FindMToolTemplate(workingDirectory);
+        var selectedBatch = string.Equals(Path.GetExtension(selectedEntry), ".bat", StringComparison.OrdinalIgnoreCase)
+            ? selectedEntry : null;
+        var template = FindMToolTemplate(workingDirectory, selectedBatch);
         if (template is null)
         {
+            if (entryExplicitlySelected && selectedEntry is not null && selectedBatch is null)
+            {
+                return Direct(selectedEntry, Path.GetDirectoryName(selectedEntry) ?? workingDirectory,
+                    "未发现已识别的 MTool 批处理，直接运行显式选择的 EXE。");
+            }
             return ResolveTranslation(executablePath, workingDirectory, "未发现已识别的 MTool 批处理；");
         }
 
@@ -212,7 +225,11 @@ public sealed class LaunchPreferenceResolver(IMToolJunctionManager? junctionMana
         var injectPath = EnsureFileUnderRoot(mtoolRoot, Path.Combine("loaders", "inject.exe"), "MTool inject.exe");
         var loaderPath = EnsureFileUnderRoot(mtoolRoot, template.LoaderRelativePath, "MTool Loader DLL");
         var nwPath = EnsureFileUnderRoot(mtoolRoot, "nw.exe", "MTool nw.exe");
-        var gameExecutablePath = LocateUniqueGameExecutable(workingDirectory, template.GameExecutableName);
+        var gameExecutablePath = selectedEntry is not null && selectedBatch is null
+            && (entryExplicitlySelected || Path.GetFileName(selectedEntry).Equals(template.GameExecutableName, StringComparison.OrdinalIgnoreCase))
+            && !Path.GetRelativePath(workingDirectory, selectedEntry).StartsWith("..", StringComparison.Ordinal)
+            ? selectedEntry
+            : LocateUniqueGameExecutable(workingDirectory, template.GameExecutableName);
         var relativeGamePath = Path.GetRelativePath(workingDirectory, gameExecutablePath);
         if (relativeGamePath.StartsWith("..", StringComparison.Ordinal))
         {

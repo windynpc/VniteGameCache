@@ -16,7 +16,9 @@ public sealed class ProcessMonitor
         CancellationToken cancellationToken,
         bool restrictDescendantsToExpectedRoot = false,
         IReadOnlyList<string>? additionalExpectedExecutableRoots = null,
-        Func<bool>? hasActiveJobProcesses = null)
+        Func<bool>? hasActiveJobProcesses = null,
+        string? evidencePath = null,
+        Action? onEvidence = null)
     {
         var observed = new HashSet<int> { initialProcess.Id };
         var trackedNames = additionalProcessNames
@@ -45,7 +47,7 @@ public sealed class ProcessMonitor
                 launchStartedUtc,
                 discoveryUntilUtc,
                 wasAliveBeforeDiscovery || DateTimeOffset.UtcNow - lastSeenAliveUtc < stableExitDelay,
-                restrictDescendantsToExpectedRoot);
+                restrictDescendantsToExpectedRoot, evidencePath, onEvidence);
 
             var alive = observed.Any(IsProcessAlive) || hasActiveJobProcesses?.Invoke() == true;
             if (alive)
@@ -68,7 +70,7 @@ public sealed class ProcessMonitor
         DateTimeOffset launchStartedUtc,
         DateTimeOffset discoveryUntilUtc,
         bool allowAfterDeadline,
-        bool restrictDescendantsToExpectedRoot)
+        bool restrictDescendantsToExpectedRoot, string? evidencePath, Action? onEvidence)
     {
         if (DateTimeOffset.UtcNow > discoveryUntilUtc && !allowAfterDeadline)
         {
@@ -88,18 +90,15 @@ public sealed class ProcessMonitor
                     }
 
                     var parentId = TryGetParentProcessId(process);
-                    if (parentId is not null && observed.Contains(parentId.Value))
-                    {
-                        if (!restrictDescendantsToExpectedRoot || IsProcessUnderExpectedRoots(process, expectedExecutableRoots))
-                        {
-                            observed.Add(process.Id);
-                        }
-                        continue;
-                    }
-
-                    if (trackedNames.Contains(process.ProcessName) && IsProcessUnderExpectedRoots(process, expectedExecutableRoots))
+                    var descendant = parentId is not null && observed.Contains(parentId.Value);
+                    if ((descendant && !restrictDescendantsToExpectedRoot)
+                        || ((descendant || trackedNames.Contains(process.ProcessName)) && IsProcessUnderExpectedRoots(process, expectedExecutableRoots)))
                     {
                         observed.Add(process.Id);
+                        if (evidencePath is not null && MatchesEvidencePath(process, evidencePath, expectedExecutableRoots))
+                        {
+                            onEvidence?.Invoke();
+                        }
                     }
                 }
                 catch (InvalidOperationException)
@@ -110,6 +109,22 @@ public sealed class ProcessMonitor
                 }
             }
         }
+    }
+
+    private static bool MatchesEvidencePath(Process process, string expected, IReadOnlyList<string> roots)
+    {
+        if (!process.ProcessName.Equals(Path.GetFileNameWithoutExtension(expected), StringComparison.OrdinalIgnoreCase)
+            || process.MainModule?.FileName is not { } actual)
+        {
+            return false;
+        }
+        if (actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        var cacheRoot = roots.FirstOrDefault(root => IsPathUnderRoot(expected, root));
+        return cacheRoot is not null && roots.Any(root =>
+            Path.Combine(root, Path.GetRelativePath(cacheRoot, expected)).Equals(actual, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool IsProcessUnderExpectedRoots(Process process, IReadOnlyList<string> expectedExecutableRoots)

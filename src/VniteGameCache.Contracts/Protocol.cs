@@ -80,6 +80,10 @@ public sealed record LaunchResult
     public int ExitCode { get; init; }
     public string? Message { get; init; }
     public ErrorResult? Error { get; init; }
+    public string? ShortReceipt { get; init; }
+    public string? LaunchDiagnostic { get; init; }
+    public string? EffectiveLaunchMode { get; init; }
+    public bool LaunchDowngraded { get; init; }
 }
 
 public sealed record ErrorResult

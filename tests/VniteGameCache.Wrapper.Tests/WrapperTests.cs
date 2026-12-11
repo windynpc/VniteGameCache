@@ -229,6 +229,7 @@ public sealed class WrapperTests
         var result = await WrapperRunner.RunAsync(request, NewOptions(), cancellation.Token);
 
         Assert.Equal((int)WrapperExitCode.Cancelled, result.ExitCode);
+        Assert.Equal("缓存准备已取消", result.Result.ShortReceipt);
     }
 
     [Fact]
@@ -280,6 +281,7 @@ public sealed class WrapperTests
                     $"Set-Content -LiteralPath '{marker}' -Value $PWD"
                 }),
                 WorkingDirectory = sourceRoot,
+                LaunchModeOverride = GameLaunchModeOverride.Direct,
                 SourceRevision = 1,
                 CacheRevision = 1,
                 CacheStatus = CacheStatus.Ready
@@ -309,6 +311,10 @@ public sealed class WrapperTests
             var finishedGame = new GameRepository(factory).GetById(gameId)!;
             Assert.Equal(CacheStatus.Ready, finishedGame.CacheStatus);
             Assert.NotNull(finishedGame.LastPlayedUtc);
+            var history = new LaunchHistoryRepository(factory);
+            Assert.Equal("Game.exe", history.LastSuccess(gameId, "Direct")?.Recipe.RelativePath);
+            Assert.Equal("SSD 缓存命中 → 直接启动 → 游戏已退出", result.Result.ShortReceipt);
+            Assert.Equal(result.Result.ShortReceipt, history.Latest(gameId)?.Line);
         }
         finally
         {

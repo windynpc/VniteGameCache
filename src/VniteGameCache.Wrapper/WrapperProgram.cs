@@ -244,6 +244,45 @@ public static class WrapperRunner
         WrapperOptions options,
         CancellationToken cancellationToken)
     {
+        var started = DateTimeOffset.UtcNow;
+        var feedback = new LaunchFeedback();
+        var result = await RunCoreAsync(request, options, feedback, started, cancellationToken);
+        var receipt = feedback.Create(result.Result);
+        try
+        {
+            var factory = OpenLaunchHistoryDatabase(options.DatabasePath);
+            var games = new GameRepository(factory);
+            var game = games.GetById(request.GameId) ?? games.GetByVniteGameId(request.GameId);
+            if (game is not null)
+            {
+                new LaunchHistoryRepository(factory).Record(game.GameId, request.RequestId, started,
+                    feedback.Plan?.Mode.ToString(), result.ExitCode, result.Result.Error?.Code, receipt);
+            }
+        }
+        catch (Exception error)
+        {
+            await new StructuredLogger(options.LogDirectory).WriteAsync(request, "wrapper", "launch_receipt_not_saved",
+                null, null, "unavailable", error.Message);
+        }
+        return result with
+        {
+            Result = result.Result with
+            {
+                ShortReceipt = receipt.Line,
+                LaunchDiagnostic = receipt.Diagnostic,
+                EffectiveLaunchMode = feedback.Plan?.Mode.ToString(),
+                LaunchDowngraded = feedback.Downgraded
+            }
+        };
+    }
+
+    private static SqliteConnectionFactory OpenLaunchHistoryDatabase(string? path) =>
+        new(new DatabaseOptions(string.IsNullOrWhiteSpace(path) ? VgcSettingsStore.ResolveDatabasePath() : path,
+            BusyTimeoutMilliseconds: 100));
+
+    private static async Task<WrapperRunResult> RunCoreAsync(
+        LaunchRequest request, WrapperOptions options, LaunchFeedback feedback, DateTimeOffset started, CancellationToken cancellationToken)
+    {
         var log = new StructuredLogger(options.LogDirectory);
         var validationError = LaunchRequestValidator.Validate(request);
         if (validationError is not null)
@@ -257,6 +296,7 @@ public static class WrapperRunner
         if (gameLock is null)
         {
             await log.WriteAsync(request, "wrapper", "duplicate_launch_ignored", null, request.ExecutablePath, "already_running", null);
+            feedback.AlreadyRunning = true;
             return Success(request, "Game is already running; duplicate launch was ignored.", Array.Empty<int>());
         }
 
@@ -298,9 +338,10 @@ public static class WrapperRunner
         if (!prepareResponse.Ready)
         {
             await log.WriteAsync(request, "wrapper", "agent_rejected", null, null, "failed", prepareResponse.Error?.Message);
-            return Failure(request, WrapperExitCode.AgentRejected, prepareResponse.Error?.Code ?? "agent_rejected", prepareResponse.Error?.Message ?? "Agent rejected request");
+            return Failure(request, prepareResponse.Error?.Code == "cancelled" ? WrapperExitCode.Cancelled : WrapperExitCode.AgentRejected, prepareResponse.Error?.Code ?? "agent_rejected", prepareResponse.Error?.Message ?? "Agent rejected request");
         }
 
+        feedback.Preparation = prepareResponse.Message;
         if (!string.IsNullOrWhiteSpace(prepareResponse.LaunchExecutablePath))
         {
             executablePath = Path.GetFullPath(prepareResponse.LaunchExecutablePath);
@@ -328,7 +369,31 @@ public static class WrapperRunner
         try
         {
             var settings = ApplyPerGameLaunchModeOverride(request.GameId, VgcSettingsStore.LoadRequired(), options.DatabasePath);
-            var launchPlan = new LaunchPreferenceResolver().Resolve(request.GameId, executablePath, workingDirectory, settings);
+            var mode = VgcSettingsStore.ParseLaunchMode(settings.DefaultLaunchMode);
+            feedback.PreferredMode = mode;
+            GameRecord? game = null;
+            IReadOnlyList<GameLaunchCandidateRecord> candidates = [];
+            SelectedLaunchEntry? selectedEntry = null;
+            try
+            {
+                var factory = OpenLaunchHistoryDatabase(options.DatabasePath);
+                var games = new GameRepository(factory);
+                game = games.GetById(request.GameId) ?? games.GetByVniteGameId(request.GameId);
+                if (!string.IsNullOrWhiteSpace(game?.CacheRoot) && !request.Arguments.Any(IsOriginalScriptMarker))
+                {
+                    candidates = new LaunchCandidateRepository(factory).ListByGame(game.GameId);
+                    var recipe = feedback.Preparation == "Success" ? null
+                        : new LaunchHistoryRepository(factory).LastSuccess(game.GameId, mode.ToString())?.Recipe;
+                    selectedEntry = LaunchRecipeSelection.Select(game.CacheRoot, game, candidates, mode, recipe);
+                }
+            }
+            catch (Exception error)
+            {
+                await log.WriteAsync(request, "wrapper", "launch_recipe_unavailable", null, null, "skipped", error.Message);
+            }
+            var launchPlan = new LaunchPreferenceResolver().Resolve(request.GameId, executablePath, workingDirectory, settings,
+                selectedEntry?.Path, selectedEntry?.Explicit == true);
+            feedback.Plan = launchPlan;
             ValidateLaunchPlan(launchPlan);
             await log.WriteAsync(
                 request,
@@ -340,8 +405,11 @@ public static class WrapperRunner
                 launchPlan.Message);
 
             using var processJob = GameProcessJob.Create();
-            var process = StartGameProcess(request, launchPlan, executablePath, workingDirectory, request.ExecutablePath, request.WorkingDirectory, processJob);
+            var processStarted = DateTimeOffset.UtcNow;
+            using var process = StartGameProcess(request, launchPlan, executablePath, workingDirectory, request.ExecutablePath, request.WorkingDirectory, processJob);
             var processId = process.Id;
+            var gameObserved = !launchPlan.UseOriginalScript || !request.Arguments.Any(IsOriginalScriptMarker);
+            gameObserved &= launchPlan.Mode != VgcLaunchMode.MTool;
             await log.WriteAsync(request, "wrapper", "game_process_job_attached", processId, launchPlan.TrackedExecutablePath,
                 processJob is { AssignedProcessCount: > 0 } ? "attached" : "unavailable",
                 processJob is null ? "Non-Windows platform" : $"Assigned processes: {processJob.AssignedProcessCount}");
@@ -350,22 +418,35 @@ public static class WrapperRunner
             IReadOnlyList<int> observedProcessIds;
             try
             {
+                if (game is not null)
+                {
+                    try
+                    {
+                        new LaunchHistoryRepository(OpenLaunchHistoryDatabase(options.DatabasePath)).Record(
+                            game.GameId, request.RequestId, started, launchPlan.Mode.ToString(), null, null, feedback.Create(null));
+                    }
+                    catch (Exception error)
+                    {
+                        await log.WriteAsync(request, "wrapper", "launch_receipt_not_saved", null, null, "unavailable", error.Message);
+                    }
+                }
                 var monitor = new ProcessMonitor();
                 observedProcessIds = await monitor.WaitForExitTreeAsync(
                     process,
                     request.AdditionalProcessNames.Concat(new[] { Path.GetFileNameWithoutExtension(launchPlan.TrackedExecutablePath) }).ToArray(),
                     ReadExpectedProcessRoot(request.GameId, options.DatabasePath) ?? workingDirectory,
-                    DateTimeOffset.UtcNow,
+                    processStarted,
                     TimeSpan.FromSeconds(20),
                     TimeSpan.FromSeconds(2),
                     cancellationToken,
                     launchPlan.RestrictDescendantsToExpectedRoot,
                     launchPlan.AdditionalTrackingRoots,
-                    processJob is { AssignedProcessCount: > 0 } ? processJob.HasActiveProcesses : null);
+                    processJob is { AssignedProcessCount: > 0 } ? processJob.HasActiveProcesses : null,
+                    launchPlan.Mode == VgcLaunchMode.MTool ? launchPlan.TrackedExecutablePath : null,
+                    () => gameObserved = true);
             }
             finally
             {
-                process.Dispose();
                 await agentClient.UpdateRuntimeStateAsync(request, "Ready", processId, CancellationToken.None);
             }
 
@@ -379,6 +460,24 @@ public static class WrapperRunner
                     $"MTool 启动器已退出，但未观察到缓存目录内的游戏进程：{launchPlan.TrackedExecutablePath}");
             }
 
+            if (gameObserved && launchPlan.Mode != VgcLaunchMode.MTool && process.ExitCode != 0
+                && observedProcessIds.All(id => id == processId))
+            {
+                return Failure(request, WrapperExitCode.LaunchFailed, "game_process_exit_failed", $"游戏进程退出码 {process.ExitCode}");
+            }
+
+            if (gameObserved && !feedback.Downgraded && !string.IsNullOrWhiteSpace(game?.CacheRoot))
+            {
+                try
+                {
+                    feedback.Recipe = LaunchRecipeSelection.Capture(game.CacheRoot, launchPlan.TrackedExecutablePath,
+                        game, candidates);
+                }
+                catch (Exception error)
+                {
+                    await log.WriteAsync(request, "wrapper", "launch_recipe_not_saved", null, null, "skipped", error.Message);
+                }
+            }
             await log.WriteAsync(request, "wrapper", "game_process_tree_exited", processId, launchPlan.TrackedExecutablePath, "success", launchPlan.Mode.ToString());
 
             var result = new LaunchResult

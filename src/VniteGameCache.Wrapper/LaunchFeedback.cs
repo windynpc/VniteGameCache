@@ -1,0 +1,116 @@
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Wrapper;
+
+internal sealed class LaunchFeedback
+{
+    public string? Preparation { get; set; }
+    public VgcLaunchMode? PreferredMode { get; set; }
+    public ResolvedLaunchPlan? Plan { get; set; }
+    public LaunchRecipe? Recipe { get; set; }
+    public bool AlreadyRunning { get; set; }
+
+    public bool Downgraded => Plan is not null && PreferredMode != Plan.Mode;
+
+    public LaunchReceipt Create(LaunchResult? result)
+    {
+        var cache = Preparation switch
+        {
+            "CacheAlreadyReady" => "SSD 缓存命中 → ",
+            "Success" => "冷缓存准备完成 → ",
+            _ => ""
+        };
+        var route = Plan?.Mode switch
+        {
+            VgcLaunchMode.MTool => "MTool 启动",
+            VgcLaunchMode.TranslationPreferred => "翻译 EXE 启动",
+            _ => "直接启动"
+        };
+        if (Downgraded)
+        {
+            route = "降级为" + route;
+        }
+        var line = result is null ? cache + route + " → 等待退出"
+            : result.ExitCode == (int)WrapperExitCode.Cancelled
+            ? cache + (Plan is null ? "缓存准备已取消" : "启动会话已取消")
+            : AlreadyRunning ? "游戏已在运行，已忽略重复启动"
+            : result.Success ? cache + route + " → 游戏已退出"
+            : cache + (Downgraded ? route + " → " : "") + "启动失败";
+        var failure = result?.ExitCode == (int)WrapperExitCode.Cancelled ? null : result?.Error?.Message;
+        var diagnostic = string.Join("；", new[] { Downgraded ? Plan?.Message : null, failure }
+            .OfType<string>().Select(value => string.Join(" ", value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))));
+        return new LaunchReceipt(line, diagnostic.Length == 0 ? null : diagnostic,
+            result?.Success == true && !Downgraded && !AlreadyRunning ? Recipe : null);
+    }
+}
+
+internal sealed record SelectedLaunchEntry(string Path, bool Explicit);
+
+internal static class LaunchRecipeSelection
+{
+    public static SelectedLaunchEntry? Select(string root, GameRecord game, IReadOnlyList<GameLaunchCandidateRecord> candidates,
+        VgcLaunchMode mode, LaunchRecipe? recipe)
+    {
+        var explicitCandidate = candidates.FirstOrDefault(candidate => candidate.UserConfirmed && candidate.IsPrimary
+            && (IsAllowed(candidate) || (mode == VgcLaunchMode.MTool && candidate.CandidateRole == LaunchCandidateRole.MToolTemplate
+                && candidate.CandidateType == LaunchCandidateType.Batch && !candidate.IsIgnored
+                && candidate.LastTestStatus != LaunchCandidateTestStatus.HardBlocked))
+            && LaunchCandidateScanner.ToLaunchMode(candidate, game.LaunchModeOverride).ToString() == mode.ToString());
+        if (explicitCandidate is not null)
+        {
+            var explicitFile = TryGetFile(root, explicitCandidate.RelativePath,
+                explicitCandidate.CandidateType == LaunchCandidateType.Batch ? ".bat" : ".exe");
+            return explicitFile is null ? null : new SelectedLaunchEntry(explicitFile.FullName, Explicit: true);
+        }
+        if (recipe is null || game.LastCacheRefreshUtc != recipe.CacheRefreshUtc
+            || !string.Equals(recipe.ConfiguredEntry, ConfiguredEntry(game), StringComparison.OrdinalIgnoreCase)
+            || candidates.Any(candidate => SamePath(candidate.RelativePath, recipe.RelativePath) && !IsAllowed(candidate)))
+        {
+            return null;
+        }
+        var file = TryGetFile(root, recipe.RelativePath);
+        return file is not null && file.Length == recipe.Length && file.LastWriteTimeUtc.Ticks == recipe.WriteTicks
+            ? new SelectedLaunchEntry(file.FullName, Explicit: false) : null;
+    }
+
+    private static string ConfiguredEntry(GameRecord game) => game.ExecutableRelativePath ?? game.ExecutablePath;
+
+    public static LaunchRecipe? Capture(string root, string path, GameRecord game,
+        IReadOnlyList<GameLaunchCandidateRecord> candidates)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        var file = TryGetFile(root, relative);
+        return file is not null && !candidates.Any(candidate => SamePath(candidate.RelativePath, relative) && !IsAllowed(candidate))
+            ? new LaunchRecipe(relative, file.Length, file.LastWriteTimeUtc.Ticks, game.LastCacheRefreshUtc, ConfiguredEntry(game)) : null;
+    }
+
+    private static bool IsAllowed(GameLaunchCandidateRecord candidate) =>
+        candidate.CandidateType == LaunchCandidateType.Executable && !candidate.IsIgnored
+        && candidate.LastTestStatus != LaunchCandidateTestStatus.HardBlocked;
+
+    private static bool SamePath(string left, string right) =>
+        left.Replace('/', '\\').Equals(right.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase);
+
+    private static FileInfo? TryGetFile(string root, string relative, string extension = ".exe")
+    {
+        if (Path.IsPathRooted(relative) || !Path.GetExtension(relative).Equals(extension, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        var path = Path.GetFullPath(relative, Path.GetFullPath(root));
+        var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+        {
+            return null;
+        }
+        for (var entry = path; entry.Length >= Path.TrimEndingDirectorySeparator(root).Length; entry = Path.GetDirectoryName(entry)!)
+        {
+            if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+            {
+                return null;
+            }
+        }
+        return new FileInfo(path);
+    }
+}

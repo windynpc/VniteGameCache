@@ -1753,6 +1753,7 @@ internal sealed class MainForm : Form
             $"启动模式：{row.LaunchMode}\r\n" +
             $"启动状态：{row.LaunchStatus}\r\n" +
             $"最近启动证据：{row.LaunchEvidence}\r\n" +
+            DescribeLaunchHistory(row.GameId) +
             $"运行锁：{DescribeRuntimeLock(row.GameId)}\r\n" +
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +
@@ -1829,6 +1830,25 @@ internal sealed class MainForm : Form
         {
             _sizeScanCancellation = null;
             cancellation.Dispose();
+        }
+    }
+
+    private static string DescribeLaunchHistory(string gameId)
+    {
+        try
+        {
+            var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath(),
+                BusyTimeoutMilliseconds: 100, ReadOnly: true));
+            var history = new LaunchHistoryRepository(factory);
+            var lastSuccess = history.LastSuccess(gameId);
+            var latest = history.Latest(gameId);
+            var entry = lastSuccess is { } success ? $"{success.Recipe.RelativePath}（{success.Mode}）" : "暂无记录";
+            return $"上次成功入口：{entry}\r\n最近一行短回执：{latest?.Line ?? "暂无记录"}\r\n" +
+                (latest?.Diagnostic is { } diagnostic ? $"启动诊断：{diagnostic}\r\n" : "");
+        }
+        catch (Exception error) when (error is Microsoft.Data.Sqlite.SqliteException or PersistenceException or JsonException)
+        {
+            return "启动历史暂不可读取。\r\n";
         }
     }
 
