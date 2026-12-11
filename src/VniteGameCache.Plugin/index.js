@@ -1,6 +1,7 @@
 const { spawn } = require('child_process')
 const crypto = require('crypto')
 const fs = require('fs')
+const { createRequire } = require('module')
 const os = require('os')
 const path = require('path')
 const {
@@ -3843,7 +3844,16 @@ function extractEventGameId(args) {
   return ''
 }
 
-async function cachePreparationCover(api, gameId) {
+async function resizePreparationCover(original) {
+  const { app } = require('electron')
+  const appRequire = createRequire(path.join(app.getAppPath(), 'package.json'))
+  const sharp = appRequire('sharp')
+  return sharp(original, { limitInputPixels: 16 * 1024 * 1024 })
+    .resize(144, 192, { fit: 'inside', withoutEnlargement: true })
+    .png().toBuffer()
+}
+
+async function cachePreparationCover(api, gameId, resize = resizePreparationCover) {
   if (typeof api.GameDB?.getGameImage !== 'function') return
   const local = await safeGetGameLocal(api.GameDB, gameId)
   const config = local?.launcher?.[local.launcher.mode + 'Config']
@@ -3852,13 +3862,8 @@ async function cachePreparationCover(api, gameId) {
   const target = path.join(root, gameId + '.png')
   if (fs.existsSync(target)) return
   const original = await api.GameDB.getGameImage(gameId, 'cover')
-  if (!Buffer.isBuffer(original) || original.length === 0 || original.length > 4 * 1024 * 1024) return
-  const { nativeImage } = require('electron')
-  const image = nativeImage.createFromBuffer(original)
-  if (image.isEmpty()) return
-  const { width, height } = image.getSize()
-  const scale = Math.min(1, 144 / width, 192 / height)
-  const data = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }).toPNG()
+  if (!(original instanceof Uint8Array) || original.byteLength === 0 || original.byteLength > 4 * 1024 * 1024) return
+  const data = await resize(Buffer.from(original))
   if (data.length > 256 * 1024) return
   fs.mkdirSync(root, { recursive: true })
   if (fs.lstatSync(root).isSymbolicLink()) return
@@ -3866,6 +3871,7 @@ async function cachePreparationCover(api, gameId) {
   try {
     fs.writeFileSync(temp, data, { flag: 'wx' })
     fs.renameSync(temp, target)
+    await log('preparation_cover_cached', { game_id: gameId })
   } finally {
     fs.rmSync(temp, { force: true })
   }
@@ -3881,7 +3887,8 @@ function registerPerGameWrapperLifecycleListeners(api) {
     try {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.add(canonicalId)
-      void cachePreparationCover(api, canonicalId).catch(() => {})
+      void cachePreparationCover(api, canonicalId).catch(() =>
+        log('preparation_cover_unavailable', { game_id: canonicalId }))
       clearTimeout(pendingRuntimeRecovery.get(canonicalId)?.timer)
       pendingRuntimeRecovery.delete(canonicalId)
       const pendingTimer = deferredUpgradeTimers.get(canonicalId)
@@ -4230,6 +4237,7 @@ module.exports = {
   activate,
   deactivate,
   __test: {
+    cachePreparationCover,
     recoverStoppedRuntimeSession,
     getLocalAppDataRoot,
     getPerGameWrappersRoot,

@@ -628,6 +628,34 @@ async function runCodexReviewRegressionTests(root, binV1, binV2) {
   })
   assert.strictEqual(otherOnly.state, 'stopped')
 
+  const { cachePreparationCover } = require('../src/VniteGameCache.Plugin/index.js').__test
+  const previousDataRoot = process.env.VGC_DATA_ROOT
+  const coverRoot = path.join(repairWrappers, 'cover-fixture')
+  process.env.VGC_DATA_ROOT = coverRoot
+  try {
+    const original = new Uint8Array([1, 2, 3])
+    let reads = 0
+    const api = { GameDB: {
+      getGameLocal: async () => ({ launcher: { mode: 'file', fileConfig: { monitorPath: 'VniteGameCache.Wrapper' } } }),
+      getGameImage: async (id, type) => {
+        assert.strictEqual(id, targetId)
+        assert.strictEqual(type, 'cover')
+        reads++
+        return original
+      }
+    } }
+    await cachePreparationCover(api, targetId, async input => {
+      assert.deepStrictEqual(input, Buffer.from(original))
+      return Buffer.from('preview')
+    })
+    await cachePreparationCover(api, targetId, async () => { throw new Error('Unexpected re-encoding') })
+    assert.strictEqual(reads, 1)
+    assert.strictEqual(fs.readFileSync(path.join(coverRoot, 'preparation-covers', targetId + '.png'), 'utf8'), 'preview')
+  } finally {
+    if (previousDataRoot === undefined) delete process.env.VGC_DATA_ROOT
+    else process.env.VGC_DATA_ROOT = previousDataRoot
+  }
+
   await assert.rejects(() => migrateEntryTransaction({
     gameId: targetId,
     displayName: 'Shared Running',

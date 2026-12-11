@@ -27,7 +27,7 @@ internal sealed record PreparationProgress(string Status, int? Percent = null, d
         if (archive is not null) return archive;
         if (Path.GetFileName(gameId) != gameId) return Waiting;
 
-        return ReadJson(Path.Combine(root, $"{gameId}-{requestId:N}.robocopy.log.progress.json"), json =>
+        return ReadJson(Path.Combine(root, "robocopy", $"{gameId}-{requestId:N}.robocopy.log.progress.json"), json =>
         {
             if (Text(json, "phase") == "Verifying") return new PreparationProgress("正在校验…");
             if (Text(json, "phase") != "Copying") return null;

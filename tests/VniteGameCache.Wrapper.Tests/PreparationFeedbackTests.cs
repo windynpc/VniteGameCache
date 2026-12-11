@@ -60,10 +60,13 @@ public sealed class PreparationFeedbackTests
             File.WriteAllText(archiveFile, $$"""{"request_id":"{{archive}}","phase":"verifying"}""");
             Assert.Equal("正在校验…", PreparationProgress.Read(root, "fixture", archive).Status);
 
-            var copyFile = Path.Combine(root, $"fixture-{copy:N}.robocopy.log.progress.json");
+            var copyDirectory = Directory.CreateDirectory(Path.Combine(root, "robocopy")).FullName;
+            var copyFile = Path.Combine(copyDirectory, $"fixture-{copy:N}.robocopy.log.progress.json");
             File.WriteAllText(copyFile, """{"phase":"Copying","copied_bytes":50,"total_bytes":100,"bytes_per_second":20,"estimated_remaining":"00:00:03"}""");
             Assert.Equal(new PreparationProgress("正在复制…", 50, 20, TimeSpan.FromSeconds(3)),
                 PreparationProgress.Read(root, "fixture", copy));
+            Assert.Equal(PreparationProgress.Waiting, PreparationProgress.Read(root, "other-game", copy));
+            Assert.Equal(PreparationProgress.Waiting, PreparationProgress.Read(root, "fixture", Guid.NewGuid()));
             File.WriteAllText(copyFile, """{"phase":"Copying","copied_bytes":0,"total_bytes":0}""");
             var missing = PreparationProgress.Read(root, "fixture", copy);
             Assert.Null(missing.Percent);
