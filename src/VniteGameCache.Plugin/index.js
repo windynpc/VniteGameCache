@@ -3843,6 +3843,34 @@ function extractEventGameId(args) {
   return ''
 }
 
+async function cachePreparationCover(api, gameId) {
+  if (typeof api.GameDB?.getGameImage !== 'function') return
+  const local = await safeGetGameLocal(api.GameDB, gameId)
+  const config = local?.launcher?.[local.launcher.mode + 'Config']
+  if (!String(config?.monitorPath || '').toLowerCase().includes('vnitegamecache.wrapper')) return
+  const root = path.join(getLocalAppDataRoot(), 'preparation-covers')
+  const target = path.join(root, gameId + '.png')
+  if (fs.existsSync(target)) return
+  const original = await api.GameDB.getGameImage(gameId, 'cover')
+  if (!Buffer.isBuffer(original) || original.length === 0 || original.length > 4 * 1024 * 1024) return
+  const { nativeImage } = require('electron')
+  const image = nativeImage.createFromBuffer(original)
+  if (image.isEmpty()) return
+  const { width, height } = image.getSize()
+  const scale = Math.min(1, 144 / width, 192 / height)
+  const data = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }).toPNG()
+  if (data.length > 256 * 1024) return
+  fs.mkdirSync(root, { recursive: true })
+  if (fs.lstatSync(root).isSymbolicLink()) return
+  const temp = target + '.' + crypto.randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(temp, data, { flag: 'wx' })
+    fs.renameSync(temp, target)
+  } finally {
+    fs.rmSync(temp, { force: true })
+  }
+}
+
 function registerPerGameWrapperLifecycleListeners(api) {
   const eventBus = api?.eventBus
   if (!eventBus || typeof eventBus.on !== 'function') return
@@ -3853,6 +3881,7 @@ function registerPerGameWrapperLifecycleListeners(api) {
     try {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.add(canonicalId)
+      void cachePreparationCover(api, canonicalId).catch(() => {})
       clearTimeout(pendingRuntimeRecovery.get(canonicalId)?.timer)
       pendingRuntimeRecovery.delete(canonicalId)
       const pendingTimer = deferredUpgradeTimers.get(canonicalId)

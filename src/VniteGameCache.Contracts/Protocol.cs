@@ -6,6 +6,7 @@ namespace VniteGameCache.Contracts;
 public static class Protocol
 {
     public const int Version = 1;
+    public const string CancelPreparation = "cancel";
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {

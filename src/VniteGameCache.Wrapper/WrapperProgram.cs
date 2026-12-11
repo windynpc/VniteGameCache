@@ -64,7 +64,7 @@ public static class WrapperProgram
 
         await Console.Out.WriteLineAsync(ProtocolJson.Serialize(runResult.Result));
 
-        if (!runResult.Result.Success && runResult.Result.Error is { } err)
+        if (!runResult.Result.Success && runResult.ExitCode != (int)WrapperExitCode.Cancelled && runResult.Result.Error is { } err)
         {
             var msg = err.Message;
             if (err.Code == "GameRecordNotFound" || msg.StartsWith("Game not found:", StringComparison.OrdinalIgnoreCase))
@@ -278,7 +278,12 @@ public static class WrapperRunner
         PrepareLaunchResponse prepareResponse;
         try
         {
-            prepareResponse = await agentClient.PrepareAsync(request, cancellationToken);
+            var showPreparation = OperatingSystem.IsWindows() && Environment.UserInteractive &&
+                Environment.GetEnvironmentVariable("VGC_DISABLE_PREPARATION_WINDOW") != "1";
+            prepareResponse = await PreparationFeedback.RunAsync(
+                token => agentClient.PrepareAsync(request, token),
+                showPreparation ? cancel => new PreparationWindow(request, options.DatabasePath, cancel) : null,
+                cancellationToken);
         }
         catch (OperationCanceledException)
         {

@@ -68,7 +68,7 @@ public sealed class CacheService(
 
             cancellationToken.ThrowIfCancellationRequested();
             store.MarkCopying(taskId);
-            var command = commandBuilder.Build(plan);
+            var command = commandBuilder.Build(plan, request.RequestId);
             var existingProgress = CalculateExistingProgress(plan, files);
             store.UpdateTaskProgress(taskId, existingProgress.Bytes, plan.EstimatedTotalBytes);
             var latestProgress = new CacheProgress(

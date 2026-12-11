@@ -66,11 +66,30 @@ public sealed class AgentJsonLineClient(string? agentPath, string? dotnetPath, s
 
         await logger.WriteAsync(launchRequest, "wrapper", "agent_started", process.Id, resolvedAgentPath, "started", null);
         await process.StandardInput.WriteLineAsync(ProtocolJson.Serialize(prepareRequest));
-        await process.StandardInput.FlushAsync(cancellationToken);
-        process.StandardInput.Close();
+        await process.StandardInput.FlushAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        var responseLine = process.StandardOutput.ReadLineAsync();
+        var exit = process.WaitForExitAsync(CancellationToken.None);
+        try
+        {
+            await exit.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                await process.StandardInput.WriteLineAsync(Protocol.CancelPreparation);
+                await process.StandardInput.FlushAsync();
+            }
+            catch (IOException) when (process.HasExited) { }
+            await exit;
+            await stderr;
+            throw;
+        }
 
-        var line = await process.StandardOutput.ReadLineAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
+        var line = await responseLine;
+        await stderr;
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(line))
         {

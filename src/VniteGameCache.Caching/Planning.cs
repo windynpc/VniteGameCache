@@ -127,10 +127,10 @@ public static class CachePathSafety
 
 public sealed class RobocopyCommandBuilder(string logRoot)
 {
-    public RobocopyCommand Build(CopyPlan plan)
+    public RobocopyCommand Build(CopyPlan plan, Guid requestId)
     {
         Directory.CreateDirectory(logRoot);
-        var logPath = Path.Combine(logRoot, $"{plan.GameId}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}.robocopy.log");
+        var logPath = Path.Combine(logRoot, $"{plan.GameId}-{requestId:N}.robocopy.log");
         var args = new List<string>
         {
             plan.SourceRoot,

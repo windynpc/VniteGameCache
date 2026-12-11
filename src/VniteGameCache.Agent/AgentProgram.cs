@@ -154,7 +154,8 @@ public static class AgentProgram
             cancellation.Cancel();
         };
 
-        var line = await Console.In.ReadLineAsync(cancellation.Token);
+        var input = Console.In;
+        var line = await input.ReadLineAsync(cancellation.Token);
         if (string.IsNullOrWhiteSpace(line))
         {
             return 10;
@@ -176,6 +177,16 @@ public static class AgentProgram
             await WriteErrorAsync(Guid.Empty, string.Empty, "invalid_request", "Request body is empty");
             return 10;
         }
+
+        // The same private pipe carries one optional cancellation command after the request.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await input.ReadLineAsync() == Protocol.CancelPreparation) cancellation.Cancel();
+            }
+            catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+        });
 
         TaskRepository? taskRepository = null;
         SqliteConnectionFactory? factory = null;
@@ -249,9 +260,10 @@ public static class AgentProgram
                 {
                     var errorCode = cacheResult.ErrorCode ?? cacheResult.Status.ToString();
                     var errorMessage = cacheResult.ErrorMessage ?? "Cache prepare failed";
-                    taskRepository?.UpdateState(taskId, TaskState.Failed, errorCode, errorMessage);
+                    var cancelled = cacheResult.Status == CacheResultStatus.Cancelled;
+                    taskRepository?.UpdateState(taskId, cancelled ? TaskState.Cancelled : TaskState.Failed, errorCode, errorMessage);
                     await WriteErrorAsync(request.RequestId, request.GameId, errorCode, errorMessage);
-                    return 21;
+                    return cancelled ? 50 : 21;
                 }
 
                 var gameRepository = new GameRepository(factory!);
