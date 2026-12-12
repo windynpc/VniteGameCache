@@ -12,6 +12,13 @@ public static class AgentProgram
 {
     public static async Task<int> MainAsync(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("save-radar-worker", StringComparison.OrdinalIgnoreCase))
+        {
+            await SaveRadarWorker.RunAsync(RequireOption(args, "--game-id"),
+                ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath());
+            return 0;
+        }
+
         if (args.Length > 0 && args[0].Equals("engine-fingerprint", StringComparison.OrdinalIgnoreCase))
         {
             return await EngineFingerprintCliAsync(args);

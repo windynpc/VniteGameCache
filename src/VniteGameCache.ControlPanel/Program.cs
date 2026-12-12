@@ -704,6 +704,7 @@ internal sealed class MainForm : Form
         AddMenuItem("解除接管", () => SetSelectedManagementIntent(ManagementIntent.Unmanaged));
         AddMenuItem("暂停接管", () => SetSelectedManagementIntent(ManagementIntent.Suspended));
         AddMenuItem("同步存档", ImportSaveForSelectedGame);
+        AddMenuItem("存档雷达", OpenSaveRadar);
         AddMenuItem("查看最近启动", OpenLatestLaunchDetail);
         AddMenuItem("解除 VGC 接管并删记录（保留缓存）", () => RequestClearTakeoverProperties(readopt: false, deletePluginRecord: true, dryRun: false));
     }
@@ -1756,6 +1757,7 @@ internal sealed class MainForm : Form
             $"最近启动证据：{row.LaunchEvidence}\r\n" +
             DescribeLaunchHistory(row.GameId) +
             DescribeEngineFingerprint(row.GameId) +
+            DescribeSaveRadar(row.VniteId, row.GameId) +
             $"运行锁：{DescribeRuntimeLock(row.GameId)}\r\n" +
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +
@@ -1833,6 +1835,65 @@ internal sealed class MainForm : Form
             _sizeScanCancellation = null;
             cancellation.Dispose();
         }
+    }
+
+    private static string RadarId(string vniteId, string gameId) => Guid.TryParse(vniteId, out _) ? vniteId : gameId;
+
+    private static string DescribeSaveRadar(string vniteId, string gameId)
+    {
+        try
+        {
+            var result = SaveRadar.Read<RadarResult>(SaveRadar.ResultPath(RadarId(vniteId, gameId)));
+            return result is null ? "" :
+                $"存档雷达：{result.Candidates.Count} 个候选{(result.Diagnostic is null ? "" : $" · {result.Diagnostic}")}\r\n";
+        }
+        catch (Exception) { return ""; }
+    }
+
+    private void OpenSaveRadar()
+    {
+        if (GetSelectedRow() is not { } row) return;
+        try
+        {
+            var id = RadarId(row.VniteId, row.GameId);
+            var result = SaveRadar.Read<RadarResult>(SaveRadar.ResultPath(id));
+            using var dialog = new Form { Text = "存档雷达", Width = 850, Height = 300, StartPosition = FormStartPosition.CenterParent };
+            using var list = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
+            var candidates = result?.Candidates ?? [];
+            foreach (var candidate in candidates)
+                list.Items.Add($"{candidate.ModifiedUtc.ToLocalTime():g} · {candidate.Reason} · {candidate.Path}");
+            if (list.Items.Count > 0) list.SelectedIndex = 0;
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+            var automatic = new CheckBox { Text = "启用此 Profile 的退出后本地快照", AutoSize = true };
+            var keep = new NumericUpDown { Minimum = 1, Maximum = 10, Value = 3, Width = 45 };
+            var confirm = CreateButton("确认为 Save Profile", (_, _) =>
+            {
+                if (list.SelectedIndex < 0) return;
+                try
+                {
+                    var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
+                    var profile = SaveRadar.Confirm(factory, row.GameId, candidates[list.SelectedIndex].Path);
+                    if (automatic.Checked)
+                        SaveRadar.Write(SaveRadar.OptionsPath(id), new RadarProfileOptions(profile.SaveProfileId, (int)keep.Value));
+                    dialog.Close();
+                }
+                catch (Exception error) { MessageBox.Show(dialog, $"存档候选暂无法登记：{error.Message}", "存档雷达"); }
+            });
+            actions.Controls.Add(confirm);
+            actions.Controls.Add(automatic);
+            actions.Controls.Add(new Label { Text = "保留份数", AutoSize = true });
+            actions.Controls.Add(keep);
+            actions.Controls.Add(CreateButton("停用自动快照", (_, _) =>
+            {
+                try { SaveRadar.Write<RadarProfileOptions?>(SaveRadar.OptionsPath(id), null); dialog.Close(); }
+                catch (Exception error) { MessageBox.Show(dialog, error.Message, "存档雷达"); }
+            }));
+            dialog.Controls.Add(list);
+            dialog.Controls.Add(actions);
+            dialog.ShowDialog(this);
+            UpdateDetailsPanel();
+        }
+        catch (Exception error) { MessageBox.Show(this, $"存档雷达暂不可用：{error.Message}", "存档雷达"); }
     }
 
     private static string DescribeEngineFingerprint(string gameId)

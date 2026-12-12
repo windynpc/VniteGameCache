@@ -1,0 +1,295 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Caching;
+
+public sealed record RadarRoot(string Path, string Reason, bool EngineMatch);
+public sealed record RadarFile(string Path, long Length, DateTime ModifiedUtc);
+public sealed record RadarCandidate(string Path, DateTime ModifiedUtc, string Reason, bool EngineMatch);
+public sealed record RadarResult(DateTimeOffset CompletedUtc, IReadOnlyList<RadarCandidate> Candidates, string? Diagnostic = null);
+public sealed record NativeSaveCoverage(DateTimeOffset CapturedUtc, string[]? Paths, bool Final = false);
+public sealed record RadarProfileOptions(string ProfileId, int Keep = 3);
+
+public static class SaveRadar
+{
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+    private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    private static readonly string[] Common = ["save", "saves", "savedata", "www/save", "game/saves"];
+    private static string LocalRoot => Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot;
+
+    public static string ResultPath(string gameId) => StatePath(gameId, "result");
+    public static string CoveragePath(string gameId) => StatePath(gameId, "coverage");
+    public static string OptionsPath(string gameId) => StatePath(gameId, "options");
+    private static string StatePath(string gameId, string kind) =>
+        Path.Combine(LocalRoot, "save-radar", $"{Guid.Parse(gameId):D}.{kind}.json");
+
+    public static string SnapshotRoot(string profileId) => Path.Combine(LocalRoot, "save-radar", "snapshots",
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profileId))));
+
+    public static T? Read<T>(string path)
+    {
+        EnsureLocalUnlinked(path);
+        if (!File.Exists(path)) return default;
+        using var stream = File.OpenRead(path);
+        return stream.Length <= 128 * 1024 ? JsonSerializer.Deserialize<T>(stream, Json) : default;
+    }
+
+    public static void Write<T>(string path, T value)
+    {
+        EnsureLocalUnlinked(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(value, Json));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    public static IReadOnlyList<RadarRoot> Roots(string cacheRoot, IEnumerable<string> engines,
+        IEnumerable<string> attributedPaths, IEnumerable<string> userRoots)
+    {
+        var enginePaths = new Dictionary<string, string>(Paths);
+        foreach (var engine in engines)
+        {
+            switch (engine)
+            {
+                case "RPG Maker MV": enginePaths["www/save"] = engine; enginePaths["save"] = engine; break;
+                case "RPG Maker MZ": enginePaths["save"] = engine; enginePaths["www/save"] = engine; break;
+                case "Ren'Py": enginePaths["game/saves"] = engine; break;
+                case "Wolf RPG": enginePaths["save"] = engine; break;
+                case "KiriKiri" or "KiriKiri 2" or "KiriKiri Z": enginePaths["savedata"] = engine; break;
+            }
+        }
+
+        return Common.Select(relative =>
+            new RadarRoot(Path.GetFullPath(relative, cacheRoot),
+                enginePaths.TryGetValue(relative, out var engine) ? $"引擎指纹 {engine} 的常见存档目录" : "缓存内常见存档目录",
+                enginePaths.ContainsKey(relative)))
+            .Concat(attributedPaths.Where(path => Path.IsPathFullyQualified(path) &&
+                userRoots.Any(root => !string.IsNullOrWhiteSpace(root) && IsBelow(root, path)))
+                .Select(path => new RadarRoot(Path.GetFullPath(path), "Vnite 已关联此游戏的存档路径", false)))
+            .DistinctBy(root => root.Path, Paths).ToArray();
+    }
+
+    public static IReadOnlyList<RadarFile> Scan(string root, TimeSpan timeout, bool snapshot = false)
+    {
+        var budget = Stopwatch.StartNew();
+        var result = new List<RadarFile>();
+        var count = 0;
+        EnsureLocalUnlinked(root);
+        if (File.Exists(root))
+        {
+            if (snapshot || !Noise(Path.GetFileName(root))) Add(new FileInfo(root));
+            return result;
+        }
+        if (Directory.Exists(root)) Visit(new DirectoryInfo(root), 0);
+        return result;
+
+        void Visit(DirectoryInfo directory, int depth)
+        {
+            foreach (var item in directory.EnumerateFileSystemInfos())
+            {
+                if (++count > 1024 || budget.Elapsed >= timeout)
+                    throw new IOException("save_radar_scan_limit");
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    if (snapshot) throw new IOException("save_snapshot_link");
+                    continue;
+                }
+                if (item is DirectoryInfo child)
+                {
+                    if (depth < 3 && !Noise(child.Name)) Visit(child, depth + 1);
+                    else if (snapshot) throw new IOException("save_snapshot_depth_limit");
+                }
+                else if (item is FileInfo file && (snapshot || !Noise(file.Name))) Add(file);
+            }
+        }
+
+        void Add(FileInfo file) => result.Add(new RadarFile(file.FullName, file.Length, file.LastWriteTimeUtc));
+    }
+
+    public static IReadOnlyList<RadarFile>? TryScan(string root, TimeSpan timeout, out string? diagnostic)
+    {
+        try
+        {
+            diagnostic = null;
+            return Scan(root, timeout);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            diagnostic = error.GetType().Name;
+            return null;
+        }
+    }
+
+    public static IReadOnlyList<RadarCandidate> Changes(RadarRoot root, IEnumerable<RadarFile> before,
+        IEnumerable<RadarFile> after, DateTime startedUtc, DateTime endedUtc)
+    {
+        var old = before.ToDictionary(file => file.Path, Paths);
+        return after.Where(file => file.ModifiedUtc >= startedUtc && file.ModifiedUtc <= endedUtc &&
+                (!old.TryGetValue(file.Path, out var baseline) || file != baseline))
+            .GroupBy(file => Paths.Equals(file.Path, root.Path) ? file.Path : Path.GetDirectoryName(file.Path)!, Paths)
+            .Select(group => new RadarCandidate(group.Key, group.Max(file => file.ModifiedUtc), root.Reason, root.EngineMatch))
+            .OrderByDescending(candidate => candidate.ModifiedUtc).Take(15).ToArray();
+    }
+
+    public static bool CanSnapshot(string path, NativeSaveCoverage? native, DateTimeOffset started, DateTimeOffset now) =>
+        native is { Final: true, Paths: not null } && native.CapturedUtc >= started && native.CapturedUtc <= now &&
+        now - native.CapturedUtc <= TimeSpan.FromSeconds(30) &&
+        native.Paths.All(other => IsKnownDisjoint(path, other));
+
+    private static bool IsKnownDisjoint(string path, string other)
+    {
+        if (string.IsNullOrWhiteSpace(other) || other.Contains('~')) return false;
+        try
+        {
+            EnsureLocalUnlinked(other);
+            return !Overlap(path, other);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    public static SaveProfileRecord Confirm(SqliteConnectionFactory factory, string gameId, string path)
+    {
+        using var mutex = new Mutex(true, RuntimeGameLock.NameFor(gameId) + ".SaveRadarConfirm", out var acquired);
+        if (!acquired) throw new IOException("save_confirmation_busy");
+        EnsureLocalUnlinked(path);
+        if (Scan(path, TimeSpan.FromMilliseconds(350)).Count == 0)
+            throw new IOException("save_candidate_unreadable");
+        var service = new SaveProfileService(factory);
+        return service.List(gameId).FirstOrDefault(profile => OverlapEqual(profile.ResolvedPath, path)) ??
+            service.AddOrUpdate(new SaveProfileCreateRequest(gameId, Path.GetFileName(path), SaveProfileSourceType.Absolute, path));
+    }
+
+    public static bool Snapshot(string source, string root, int keep, TimeSpan timeout, Func<bool>? stillIdle = null)
+    {
+        var watch = Stopwatch.StartNew();
+        EnsureLocalUnlinked(root);
+        if (Overlap(source, root)) throw new IOException("save_snapshot_overlapping_destination");
+        var files = Scan(source, timeout, snapshot: true).OrderBy(file => file.Path, Paths).ToArray();
+        if (files.Length == 0 || files.Any(file => file.Length > 32 * 1024 * 1024L) ||
+            files.Sum(file => file.Length) > 32 * 1024 * 1024L)
+            throw new IOException("save_snapshot_size_limit");
+        var relativeRoot = Directory.Exists(source) ? source : Path.GetDirectoryName(source)!;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var contents = new List<(string Relative, byte[] Data)>();
+        foreach (var file in files)
+        {
+            EnsureLocalUnlinked(file.Path);
+            using var input = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length != file.Length) throw new IOException("save_snapshot_source_changed");
+            var data = new byte[(int)file.Length];
+            for (var i = 0; i < data.Length; i += 65536)
+            {
+                CheckTime();
+                input.ReadExactly(data.AsSpan(i, Math.Min(65536, data.Length - i)));
+            }
+            var relative = Path.GetRelativePath(relativeRoot, file.Path).Replace('\\', '/');
+            var name = Encoding.UTF8.GetBytes(relative);
+            hash.AppendData(BitConverter.GetBytes(name.Length));
+            hash.AppendData(name);
+            hash.AppendData(BitConverter.GetBytes(data.Length));
+            hash.AppendData(data);
+            contents.Add((relative, data));
+        }
+        CheckTime();
+        Directory.CreateDirectory(root);
+        var previous = new DirectoryInfo(root).EnumerateFiles("auto-*.zip").Take(101).ToArray();
+        if (previous.Length > 100 || previous.Any(file => (file.Attributes & FileAttributes.ReparsePoint) != 0))
+            throw new IOException("save_snapshot_retention_limit");
+        var ordered = previous.Where(file => IsOwnedSnapshot(file.Name)).OrderByDescending(file => file.Name, StringComparer.Ordinal).ToArray();
+        var fingerprint = Convert.ToHexString(hash.GetHashAndReset());
+        if (ordered.FirstOrDefault()?.Name.EndsWith($"-{fingerprint}.zip", StringComparison.Ordinal) == true)
+        {
+            Prune(Math.Clamp(keep, 1, 10));
+            return false;
+        }
+        var target = Path.Combine(root, $"auto-{DateTime.UtcNow.Ticks:D19}-{fingerprint}.zip");
+        var stage = target + ".tmp";
+        try
+        {
+            using (var zip = ZipFile.Open(stage, ZipArchiveMode.Create))
+            {
+                foreach (var (relative, data) in contents)
+                {
+                    CheckTime();
+                    using var entry = zip.CreateEntry(relative, CompressionLevel.NoCompression).Open();
+                    for (var i = 0; i < data.Length; i += 65536)
+                    {
+                        CheckTime();
+                        entry.Write(data.AsSpan(i, Math.Min(65536, data.Length - i)));
+                    }
+                }
+            }
+            CheckTime();
+            if (stillIdle?.Invoke() == false) throw new IOException("save_snapshot_new_session");
+            File.Move(stage, target);
+            Prune(Math.Clamp(keep, 1, 10) - 1);
+            return true;
+        }
+        finally { File.Delete(stage); }
+
+        void Prune(int retainedPrevious)
+        {
+            foreach (var file in ordered.Skip(retainedPrevious))
+            {
+                CheckTime();
+                file.Delete();
+            }
+        }
+
+        void CheckTime()
+        {
+            if (watch.Elapsed >= timeout) throw new IOException("save_snapshot_timeout");
+        }
+    }
+
+    private static bool IsOwnedSnapshot(string name) =>
+        name.Length == 93 && name.StartsWith("auto-", StringComparison.Ordinal) && name[24] == '-' &&
+        name.AsSpan(5, 19).ToString().All(char.IsAsciiDigit) &&
+        name.AsSpan(25, 64).ToString().All(char.IsAsciiHexDigit) && name.EndsWith(".zip", StringComparison.Ordinal);
+
+    private static bool Noise(string name) =>
+        name.Equals("logs", StringComparison.OrdinalIgnoreCase) || name.Equals("log", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("temp", StringComparison.OrdinalIgnoreCase) || name.Equals("tmp", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase) || name.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(".vgc-", StringComparison.OrdinalIgnoreCase) ||
+        new[] { ".log", ".tmp", ".temp", ".dmp" }.Contains(Path.GetExtension(name), Paths);
+
+    private static bool Overlap(string a, string b) => OverlapEqual(a, b) || IsBelow(a, b) || IsBelow(b, a);
+    private static bool OverlapEqual(string a, string b) =>
+        Paths.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)));
+    private static bool IsBelow(string root, string path)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        return relative != "." && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+            !Path.IsPathRooted(relative);
+    }
+
+    private static void EnsureLocalUnlinked(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+            throw new IOException("save_radar_nonlocal_path");
+        if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed)
+            throw new IOException("save_radar_nonfixed_drive");
+        for (var parent = Path.GetFullPath(path); parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            try
+            {
+                if ((File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("save_radar_link");
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
+        }
+    }
+}

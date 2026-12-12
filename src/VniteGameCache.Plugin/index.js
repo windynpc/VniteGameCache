@@ -3877,6 +3877,22 @@ async function cachePreparationCover(api, gameId, resize = resizePreparationCove
   }
 }
 
+async function recordNativeSaveCoverage(api, gameId, final) {
+  const capturedUtc = new Date().toISOString()
+  const local = await safeGetGameLocal(api.GameDB, gameId)
+  const launcher = local?.launcher?.[local.launcher.mode + 'Config']
+  if (!String(launcher?.monitorPath || '').toLowerCase().includes('vnitegamecache.wrapper')) return
+  if (activeRunningGameIds.has(gameId) === final) return
+  const nativePaths = local?.path?.savePaths
+  const fullyQualified = value => typeof value === 'string' && /^(?:[a-z]:[\\/]|\\\\)/i.test(value)
+  const paths = Array.isArray(nativePaths) && nativePaths.length <= 32 && nativePaths.every(fullyQualified)
+    ? nativePaths : null
+  const root = path.join(getLocalAppDataRoot(), 'save-radar')
+  fs.mkdirSync(root, { recursive: true })
+  if (fs.lstatSync(root).isSymbolicLink()) return
+  writeCommandResult(path.join(root, gameId + '.coverage.json'), { captured_utc: capturedUtc, paths, final })
+}
+
 function registerPerGameWrapperLifecycleListeners(api) {
   const eventBus = api?.eventBus
   if (!eventBus || typeof eventBus.on !== 'function') return
@@ -3887,6 +3903,7 @@ function registerPerGameWrapperLifecycleListeners(api) {
     try {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.add(canonicalId)
+      void recordNativeSaveCoverage(api, canonicalId, false).catch(() => {})
       void cachePreparationCover(api, canonicalId).catch(() =>
         log('preparation_cover_unavailable', { game_id: canonicalId }))
       clearTimeout(pendingRuntimeRecovery.get(canonicalId)?.timer)
@@ -3905,6 +3922,7 @@ function registerPerGameWrapperLifecycleListeners(api) {
     try {
       const canonicalId = normalizeGuid(rawId)
       activeRunningGameIds.delete(canonicalId)
+      void recordNativeSaveCoverage(api, canonicalId, true).catch(() => {})
       scheduleDeferredUpgradeForGame(canonicalId)
       scheduleRuntimeRecovery(canonicalId)
     } catch { /* Ignore non-GUID IDs. */ }

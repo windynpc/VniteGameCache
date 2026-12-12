@@ -1,0 +1,113 @@
+using VniteGameCache.Caching;
+using VniteGameCache.Contracts;
+using VniteGameCache.Indexing;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Agent;
+
+internal static class SaveRadarWorker
+{
+    public static async Task RunAsync(string gameId, string databasePath)
+    {
+        var resultPath = SaveRadar.ResultPath(gameId);
+        try
+        {
+            var factory = new SqliteConnectionFactory(new DatabaseOptions(databasePath, 100, ReadOnly: true));
+            var games = new GameRepository(factory);
+            var game = games.GetById(gameId) ?? games.GetByVniteGameId(gameId);
+            if (game is null || string.IsNullOrWhiteSpace(game.CacheRoot)) return;
+            var engines = EngineFingerprint.FromIndex(factory, game.GameId).Candidates.Select(candidate => candidate.Engine);
+            var coverage = SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(gameId));
+            var now = DateTimeOffset.UtcNow;
+            var attributed = coverage is not null && coverage.CapturedUtc <= now &&
+                now - coverage.CapturedUtc <= TimeSpan.FromSeconds(5) ? coverage.Paths ?? [] : [];
+            var userRoots = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow"),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Saved Games")
+            };
+            if (attributed.Length > 32) attributed = [];
+            var roots = SaveRadar.Roots(game.CacheRoot, engines, attributed, userRoots).Take(12).ToArray();
+            var baseline = new Dictionary<RadarRoot, IReadOnlyList<RadarFile>>();
+            var skipped = false;
+            foreach (var root in roots)
+            {
+                var files = SaveRadar.TryScan(root.Path, TimeSpan.FromMilliseconds(100), out _);
+                if (files is null) skipped = true;
+                else baseline[root] = files;
+            }
+            await Console.Out.WriteLineAsync("ready");
+            await Console.Out.FlushAsync();
+
+            // The wrapper sends a receipt only after its existing Ready update and a normal exit.
+            var message = await Console.In.ReadLineAsync();
+            if (message is null) return;
+            var times = message.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (times.Length != 2 || !long.TryParse(times[0], out var startTicks) || !long.TryParse(times[1], out var endTicks))
+                return;
+            var started = new DateTimeOffset(startTicks, TimeSpan.Zero);
+            var ended = new DateTimeOffset(endTicks, TimeSpan.Zero);
+            if (ended < started || ended > DateTimeOffset.UtcNow) return;
+
+            // A separate worker has a hard deadline even if a file operation stalls.
+            using var watchdog = new Timer(_ => Environment.Exit(0), null, TimeSpan.FromSeconds(8), Timeout.InfiniteTimeSpan);
+            var candidates = new List<RadarCandidate>();
+            foreach (var (root, previous) in baseline)
+            {
+                var after = SaveRadar.TryScan(root.Path, TimeSpan.FromMilliseconds(140), out _);
+                if (after is not null)
+                    candidates.AddRange(SaveRadar.Changes(root, previous, after, started.UtcDateTime, ended.UtcDateTime));
+                else skipped = true;
+            }
+            var diagnostic = skipped ? "部分路径无法安全读取或超出扫描上限" : null;
+            try { diagnostic = await SnapshotAsync(gameId, game, factory, started, ended) ?? diagnostic; }
+            catch (Exception error) when (IsFileError(error) || error is PersistenceException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                diagnostic = $"自动快照已跳过（{error.GetType().Name}）";
+            }
+            SaveRadar.Write(resultPath, new RadarResult(DateTimeOffset.UtcNow,
+                candidates.OrderByDescending(candidate => candidate.EngineMatch).ThenByDescending(candidate => candidate.ModifiedUtc)
+                    .DistinctBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase).Take(15).ToArray(), diagnostic));
+        }
+        catch (Exception error)
+        {
+            try { SaveRadar.Write(resultPath, new RadarResult(DateTimeOffset.UtcNow, [], $"存档雷达跳过（{error.GetType().Name}）")); }
+            catch (Exception) { }
+        }
+    }
+
+    private static async Task<string?> SnapshotAsync(string gameId, GameRecord game, SqliteConnectionFactory factory,
+        DateTimeOffset started, DateTimeOffset ended)
+    {
+        var options = SaveRadar.Read<RadarProfileOptions>(SaveRadar.OptionsPath(gameId));
+        if (options is null) return null;
+        var profile = new SaveProfileRepository(factory).ListByGame(game.GameId)
+            .FirstOrDefault(item => item.SaveProfileId == options.ProfileId && item.IsEnabled);
+        if (profile is null) return "自动快照已跳过（配置未启用）";
+
+        NativeSaveCoverage? native = null;
+        for (var i = 0; i < 12; i++)
+        {
+            native = SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(gameId));
+            if (native is { Final: true } && native.CapturedUtc >= ended.AddSeconds(-2)) break;
+            await Task.Delay(150);
+        }
+        if (!SaveRadar.CanSnapshot(profile.ResolvedPath, native, started, DateTimeOffset.UtcNow) ||
+            native!.CapturedUtc < ended.AddSeconds(-2))
+            return "自动快照已跳过（Vnite 覆盖重叠或未知）";
+        // Use a separate lock and avoid entering the game's launch lock.
+        using var mutex = new Mutex(true, RuntimeGameLock.NameFor(gameId) + ".SaveRadar", out var acquired);
+        if (!acquired || new GameRepository(factory).GetById(game.GameId)?.CacheStatus != CacheStatus.Ready)
+            return "自动快照已跳过（游戏或快照仍在运行）";
+        var destination = SaveRadar.SnapshotRoot(profile.SaveProfileId);
+        SaveRadar.Snapshot(profile.ResolvedPath, destination, options.Keep, TimeSpan.FromSeconds(3),
+            () => !RuntimeGameLock.IsHeld(gameId) && new GameRepository(factory).GetById(game.GameId)?.CacheStatus == CacheStatus.Ready);
+        return null;
+    }
+
+    private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or
+        System.Text.Json.JsonException or ArgumentException or NotSupportedException;
+}

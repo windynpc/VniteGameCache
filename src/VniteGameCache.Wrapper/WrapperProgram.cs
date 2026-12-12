@@ -404,6 +404,10 @@ public static class WrapperRunner
                 launchPlan.Mode.ToString(),
                 launchPlan.Message);
 
+            using var radar = game is null ? null : await agentClient.StartSaveRadarAsync(request, cancellationToken);
+            // EOF tells the optional worker to skip when launch does not reach normal exit.
+            using var radarInput = radar?.StandardInput;
+            cancellationToken.ThrowIfCancellationRequested();
             using var processJob = GameProcessJob.Create();
             var processStarted = DateTimeOffset.UtcNow;
             using var process = StartGameProcess(request, launchPlan, executablePath, workingDirectory, request.ExecutablePath, request.WorkingDirectory, processJob);
@@ -416,6 +420,7 @@ public static class WrapperRunner
             await log.WriteAsync(request, "wrapper", "game_started", processId, launchPlan.TrackedExecutablePath, "started", launchPlan.Message);
             await agentClient.UpdateRuntimeStateAsync(request, "Running", processId, cancellationToken);
             IReadOnlyList<int> observedProcessIds;
+            DateTimeOffset processEnded;
             try
             {
                 if (game is not null)
@@ -444,6 +449,7 @@ public static class WrapperRunner
                     processJob is { AssignedProcessCount: > 0 } ? processJob.HasActiveProcesses : null,
                     launchPlan.Mode == VgcLaunchMode.MTool ? launchPlan.TrackedExecutablePath : null,
                     () => gameObserved = true);
+                processEnded = DateTimeOffset.UtcNow;
             }
             finally
             {
@@ -465,6 +471,8 @@ public static class WrapperRunner
             {
                 return Failure(request, WrapperExitCode.LaunchFailed, "game_process_exit_failed", $"游戏进程退出码 {process.ExitCode}");
             }
+
+            AgentJsonLineClient.CompleteSaveRadar(radar, processStarted, processEnded);
 
             if (gameObserved && !feedback.Downgraded && !string.IsNullOrWhiteSpace(game?.CacheRoot))
             {

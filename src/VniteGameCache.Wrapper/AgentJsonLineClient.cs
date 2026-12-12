@@ -5,6 +5,50 @@ namespace VniteGameCache.Wrapper;
 
 public sealed class AgentJsonLineClient(string? agentPath, string? dotnetPath, string? databasePath, StructuredLogger logger)
 {
+    internal async Task<Process?> StartSaveRadarAsync(LaunchRequest request, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(request.GameId, out _) || Environment.GetEnvironmentVariable("VGC_DISABLE_SAVE_RADAR") == "1")
+            return null;
+        Process? process = null;
+        try
+        {
+            var args = new List<string> { "save-radar-worker", "--game-id", request.GameId };
+            if (!string.IsNullOrWhiteSpace(databasePath)) args.AddRange(["--db-path", databasePath]);
+            var info = CreateStartInfo(ResolveAgentPath(agentPath), dotnetPath, args);
+            info.StandardOutputEncoding = System.Text.Encoding.UTF8;
+            process = Process.Start(info);
+            if (process is null) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(900));
+            if (await process.StandardOutput.ReadLineAsync(timeout.Token) == "ready") return process;
+        }
+        catch (Exception error)
+        {
+            _ = logger.WriteAsync(request, "wrapper", "save_radar_baseline_skipped", null, null, "skipped",
+                error.GetType().Name);
+        }
+        if (process is not null)
+        {
+            try { if (!process.HasExited) process.Kill(); }
+            catch (Exception) { }
+            process.Dispose();
+        }
+        return null;
+    }
+
+    internal static void CompleteSaveRadar(Process? process, DateTimeOffset started, DateTimeOffset ended)
+    {
+        try
+        {
+            if (process is not null)
+            {
+                process.StandardInput.WriteLine(FormattableString.Invariant($"{started.UtcTicks} {ended.UtcTicks}"));
+                process.StandardInput.Close();
+            }
+        }
+        catch (Exception) { /* Worker exit or pipe failure has no effect on Ready. */ }
+    }
+
     public async Task UpdateRuntimeStateAsync(
         LaunchRequest launchRequest,
         string state,
