@@ -475,6 +475,18 @@ async function runTransactionAndPluginTests(root, binV1, binV2) {
     assert.strictEqual(runtime.readBuild(), upgraded.build_fingerprint)
     assert.strictEqual(fs.statSync(target).mtimeMs, stamp)
     assert(fs.existsSync(path.join(vgcDataRoot, 'runtime/releases', initial, 'VniteGameCache.Wrapper.dll')))
+    // A damaged retained release must never replace the active pointer.
+    const retained = path.join(vgcDataRoot, 'runtime/releases', initial, 'VniteGameCache.Wrapper.dll')
+    const saved = fs.readFileSync(retained)
+    fs.writeFileSync(retained, 'corrupt')
+    await assert.rejects(() => ipcHandlers.get('vgc:shared-runtime-upgrade')(null, {
+      scope: 'shared', source_bin_dir: binV1
+    }), /checksum mismatch/)
+    assert.strictEqual(runtime.readBuild(), upgraded.build_fingerprint)
+    fs.writeFileSync(retained, saved)
+    for (const id of ['../escape', '00000000-0000-0000-0000-000000000000', 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA']) {
+      assert.throws(() => runtime.thinPath(id), /Invalid game ID/)
+    }
     const probe = require('../src/VniteGameCache.Plugin/per-game-wrapper-migration').probeWrapperProcessState
     const queryProcesses = () => [{ ProcessId: 42, Name: 'VGC.Launcher.exe', ExecutablePath: target }]
     assert.strictEqual(probe({ gameId: g1, queryProcesses }).state, 'running')
