@@ -187,6 +187,9 @@ public static partial class WrapperRunner
                 processJob is { AssignedProcessCount: > 0 } ? "attached" : "unavailable",
                 processJob is null ? "Non-Windows platform" : $"Assigned processes: {processJob.AssignedProcessCount}");
             await log.WriteAsync(request, "wrapper", "game_started", processId, launchPlan.TrackedExecutablePath, "started", launchPlan.Message);
+            using var signal = OperatingSystem.IsWindows() && processJob is { AssignedProcessCount: > 0 }
+                ? new EventWaitHandle(false, EventResetMode.AutoReset, SessionSignal.Name(request.RequestId)) : null;
+            var stopped = false;
             await agentClient.UpdateRuntimeStateAsync(request, "Running", processId, cancellationToken);
             IReadOnlyList<int> observedProcessIds;
             DateTimeOffset processEnded;
@@ -205,7 +208,10 @@ public static partial class WrapperRunner
                     }
                 }
                 observedProcessIds = await MonitorGameAsync(process, request, launchPlan, options, workingDirectory,
-                    processStarted, processJob, cancellationToken, () => gameObserved = true);
+                    processStarted, processJob, cancellationToken, () => gameObserved = true, () =>
+                    {
+                        if (!stopped && signal?.WaitOne(0) == true) stopped = processJob!.Stop();
+                    });
                 processEnded = DateTimeOffset.UtcNow;
             }
             finally
@@ -213,7 +219,7 @@ public static partial class WrapperRunner
                 await agentClient.UpdateRuntimeStateAsync(request, "Ready", processId, CancellationToken.None);
             }
 
-            if (launchPlan.Mode == VgcLaunchMode.MTool && launchPlan.SecondaryProcesses.Count > 0 && observedProcessIds.All(id => id == processId))
+            if (!stopped && launchPlan.Mode == VgcLaunchMode.MTool && launchPlan.SecondaryProcesses.Count > 0 && observedProcessIds.All(id => id == processId))
             {
                 await log.WriteAsync(request, "wrapper", "mtool_game_process_not_observed", processId, launchPlan.TrackedExecutablePath, "failed", null);
                 return Failure(
@@ -231,7 +237,7 @@ public static partial class WrapperRunner
 
             AgentJsonLineClient.CompleteSaveRadar(radar, processStarted, processEnded);
 
-            if (gameObserved && !feedback.Downgraded && !string.IsNullOrWhiteSpace(game?.CacheRoot))
+            if (!stopped && gameObserved && !feedback.Downgraded && !string.IsNullOrWhiteSpace(game?.CacheRoot))
             {
                 try
                 {

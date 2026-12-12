@@ -30,7 +30,12 @@ internal sealed partial class MainForm
         _detailsText.Text = "选择一个游戏查看详情。";
 
         split.Panel1.Controls.Add(left);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+        actions.Controls.Add(CreateButton("开始游戏", (_, _) => LaunchSelectedGame()));
+        actions.Controls.Add(CreateButton("停止游戏", (_, _) => StopCurrentSession(GetSelectedRow())));
+        actions.Controls.Add(CreateButton("启动模式", (_, _) => ChangeSelectedLaunchMode()));
         split.Panel2.Controls.Add(_detailsText);
+        split.Panel2.Controls.Add(actions);
         page.Controls.Add(split);
         return page;
     }
@@ -53,7 +58,7 @@ internal sealed partial class MainForm
         };
         _onlyIssues.CheckedChanged += (_, _) => ApplyGameFilters();
         ConfigureFilter(_viewFilter, ["全部游戏", "需要处理", "接管残留", "未接管", "待接管", "未缓存", "已缓存", "启动失败", "目录失效", "重复记录", "已忽略", "已暂停", "最近游玩"]);
-        ConfigureFilter(_managedFilter, ["全部管理状态", "已接管", "未接管"]);
+        ConfigureFilter(_managedFilter, ["全部管理状态", "已接管", "未接管", "独立"]);
         ConfigureFilter(_cacheFilter, ["全部缓存状态", "未缓存", "已缓存", "复制中", "验证中", "运行中", "失败"]);
         ConfigureFilter(_launchFilter, ["全部启动模式", "跟随默认", "直接启动", "翻译优先", "MTool"]);
         panel.Controls.Add(new Label { Text = "搜索", AutoSize = true, Padding = new Padding(0, 7, 4, 0) });
@@ -116,7 +121,7 @@ internal sealed partial class MainForm
         buttons.Controls.Add(CreateButton("立即缓存", (_, _) => PrepareSelectedGameCache()));
         var sizeButton = CreateButton("核算实际占用", async (_, _) => await MeasureSelectedGameSizeAsync());
         buttons.Controls.Add(sizeButton);
-        buttons.Controls.Add(CreateButton("导入压缩包", async (_, _) => await RequestArchiveImportAsync()));
+        buttons.Controls.Add(CreateButton("导入压缩包", async (_, _) => await RequestArchiveImportAsync(!HasVnite)));
         buttons.Controls.Add(CreateButton("导入结果", (_, _) => ShowArchiveImportResult()));
         buttons.Controls.Add(CreateButton("自动发现结果", (_, _) => ShowArchiveDiscoveryResult()));
         buttons.Controls.Add(CreateButton("清理 / 删除 ▼", (sender, _) =>

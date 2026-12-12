@@ -245,29 +245,7 @@ internal sealed partial class MainForm
     {
         if (row is null || string.IsNullOrWhiteSpace(row.GameId))
         {
-            MessageBox.Show(this, "请先选择一个已接管游戏。", "启动", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        var wrapperPath = Path.Combine(AppContext.BaseDirectory, "VniteGameCache.Wrapper.exe");
-        if (!File.Exists(wrapperPath))
-        {
-            MessageBox.Show(this, $"找不到 Wrapper：{wrapperPath}", "启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-
-        string launchArguments;
-        try
-        {
-            launchArguments = LaunchArgumentCodec.Build(row.GameId);
-            var databaseOptions = new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath());
-            var factory = new SqliteConnectionFactory(databaseOptions);
-            new MigrationRunner(factory).Initialize();
-            _ = WrapperGameResolver.Resolve(new GameRepository(factory), LaunchArgumentCodec.Parse(launchArguments).GameId);
-        }
-        catch (Exception error)
-        {
-            MessageBox.Show(this, $"启动参数或数据库记录不可解析：\n\n{error.Message}", "启动", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, "请先选择一个游戏。", "启动", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -279,14 +257,6 @@ internal sealed partial class MainForm
             MessageBoxIcon.Question);
         if (confirm != DialogResult.Yes) return;
 
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = wrapperPath,
-            Arguments = launchArguments,
-            WorkingDirectory = AppContext.BaseDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WindowStyle = ProcessWindowStyle.Hidden
-        });
+        ObserveStandaloneLaunch(row.GameId);
     }
 }

@@ -18,7 +18,7 @@ public sealed class ProcessMonitor
         IReadOnlyList<string>? additionalExpectedExecutableRoots = null,
         Func<bool>? hasActiveJobProcesses = null,
         string? evidencePath = null,
-        Action? onEvidence = null)
+        Action? onEvidence = null, Action? pollStop = null)
     {
         var observed = new HashSet<int> { initialProcess.Id };
         var trackedNames = additionalProcessNames
@@ -39,6 +39,7 @@ public sealed class ProcessMonitor
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            pollStop?.Invoke();
             var wasAliveBeforeDiscovery = observed.Any(IsProcessAlive) || hasActiveJobProcesses?.Invoke() == true;
             DiscoverChildrenAndNamedProcesses(
                 observed,

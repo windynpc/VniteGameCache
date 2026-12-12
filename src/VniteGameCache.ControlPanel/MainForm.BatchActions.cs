@@ -355,11 +355,13 @@ internal sealed partial class MainForm
         BatchSetManagementIntent(intent);
     }
 
-    private void ChangeSelectedLaunchMode()
+    private void ChangeSelectedLaunchMode() => ChangeLaunchMode(GetSelectedRow());
+
+    private void ChangeLaunchMode(GameRow? row)
     {
-        if (GetSelectedRow() is not { } row || row.ManagedStatus != "已接管")
+        if (row is null || string.IsNullOrWhiteSpace(row.GameId) || IsRowRunning(row))
         {
-            MessageBox.Show(this, "请先选择一个已接管游戏。", "启动模式", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "请先选择已登记且未运行的游戏。", "启动模式", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 

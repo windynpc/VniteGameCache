@@ -18,24 +18,31 @@ internal sealed partial class MainForm
         OpenFolder(row.CacheRoot);
     }
 
-    private async Task RequestArchiveImportAsync()
+    private async Task RequestArchiveImportAsync(bool standalone = false)
     {
-        if (HasPendingCommand("archive-import"))
+        if (!standalone && HasPendingCommand("archive-import"))
         {
             MessageBox.Show(this, "上一次压缩包导入仍在等待或处理中，请查看“导入结果”。", "导入压缩包", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         using var picker = new OpenFileDialog
         {
-            Title = "选择 NAS 游戏压缩包",
+            Title = "选择游戏压缩包",
             Filter = "游戏压缩包|*.zip;*.7z;*.rar|所有文件|*.*",
             CheckFileExists = true
         };
         if (picker.ShowDialog(this) != DialogResult.OK) return;
 
-        var settings = VgcSettingsStore.LoadRequired();
+        VgcSettings settings;
+        try
+        {
+            settings = VgcSettingsStore.LoadRequired();
+            if (standalone) settings = settings with { DefaultCacheRoot = PickCacheBase() };
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "读取缓存设置失败"); return; }
         if (string.IsNullOrWhiteSpace(settings.DefaultCacheRoot))
         {
+            if (standalone) return;
             MessageBox.Show(this, "请先设置默认 SSD 缓存根目录。", "导入压缩包", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -118,8 +125,14 @@ internal sealed partial class MainForm
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
 
         Directory.CreateDirectory(_commandsRoot);
+        if (standalone)
+        {
+            if (existingGame is not null) { MessageBox.Show(this, "此压缩包已登记，请直接启动已有条目。"); return; }
+            await ImportStandaloneArchiveAsync(picker.FileName, executable.SelectedItem!.ToString()!, name.Text.Trim(), settings.DefaultCacheRoot);
+            return;
+        }
         var requestPath = Path.Combine(_commandsRoot, "archive-import-request.json");
-        if (HasPendingCommand("archive-import"))
+        if (!standalone && HasPendingCommand("archive-import"))
         {
             MessageBox.Show(this, "已有一个压缩包导入请求正在等待 Vnite 插件处理。", "导入压缩包", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;

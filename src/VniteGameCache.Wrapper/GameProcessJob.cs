@@ -47,6 +47,11 @@ internal sealed class GameProcessJob : IDisposable
         return information.ActiveProcesses > 0;
     }
 
+    public bool Stop() => TerminateJobObject(_handle, 0);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateJobObject(SafeFileHandle job, uint exitCode);
+
     public void Dispose() => _handle.Dispose();
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

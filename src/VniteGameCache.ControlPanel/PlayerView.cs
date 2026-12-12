@@ -146,7 +146,12 @@ internal sealed partial class MainForm
         player.SetColumnSpan(_ssdSpace, 2);
 
         var cachedActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        cachedActions.Controls.Add(PlayerButton("启动", (_, _) => LaunchGameForRow((_cachedGames.SelectedItem as CachedPlayerGame)?.Row)));
+        GameRow? Selected() => (_cachedGames.SelectedItem as CachedPlayerGame)?.Row;
+        cachedActions.Controls.Add(PlayerButton("开始游戏", (_, _) => LaunchGameForRow(Selected())));
+        cachedActions.Controls.Add(PlayerButton("停止游戏", (_, _) => StopCurrentSession(Selected())));
+        cachedActions.Controls.Add(PlayerButton("启动模式", (_, _) => ChangeLaunchMode(Selected())));
+        cachedActions.Controls.Add(PlayerButton("添加目录", (_, _) => AddStandaloneDirectory()));
+        cachedActions.Controls.Add(PlayerButton("添加压缩包", async (_, _) => await RequestArchiveImportAsync(true)));
         var queueActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         queueActions.Controls.Add(_queuePicker);
         queueActions.Controls.Add(PlayerButton("加入今晚玩", (_, _) =>
@@ -170,7 +175,7 @@ internal sealed partial class MainForm
         });
         _cancelTonight.Enabled = false;
         queueActions.Controls.Add(_cancelTonight);
-        player.Controls.Add(PlayerList("已缓存游戏", _cachedGames, cachedActions), 0, 2);
+        player.Controls.Add(PlayerList("已缓存与独立游戏", _cachedGames, cachedActions), 0, 2);
         player.Controls.Add(PlayerList("今晚玩", _tonightGames, queueActions), 1, 2);
         player.Controls.Add(_playerStatus, 0, 3);
         player.SetColumnSpan(_playerStatus, 2);
@@ -205,14 +210,14 @@ internal sealed partial class MainForm
     {
         if (_playerView is null || _shell.View != ConsoleView.Player) return;
         var selected = (_cachedGames.SelectedItem as CachedPlayerGame)?.Row.GameId;
-        var cached = _allRows.Where(row => row.CacheStatus is "已缓存" or "缓存就绪" or "运行中").ToArray();
+        var cached = _allRows.Where(row => row.ManagedStatus == "独立" || row.CacheStatus is "已缓存" or "缓存就绪" or "运行中").ToArray();
         _cachedGames.Items.Clear();
         foreach (var row in cached) _cachedGames.Items.Add(new CachedPlayerGame(row));
         var index = Array.FindIndex(cached, row => row.GameId == selected);
         if (cached.Length > 0) _cachedGames.SelectedIndex = Math.Max(0, index);
 
         var choice = (_queuePicker.SelectedItem as PlayerQueueItem)?.Id;
-        var choices = _allRows.Where(row => row.ManagedStatus == "已接管" && !string.IsNullOrWhiteSpace(row.GameId))
+        var choices = _allRows.Where(row => (row.ManagedStatus is "已接管" or "独立") && !string.IsNullOrWhiteSpace(row.GameId))
             .Select(row => new PlayerQueueItem(row.GameId, row.Name)).OrderBy(item => item.Name).ToArray();
         _queuePicker.Items.Clear();
         _queuePicker.Items.AddRange(choices);
@@ -267,7 +272,7 @@ internal sealed partial class MainForm
             {
                 RefreshTonightQueue();
                 _playerStatus.Text = $"正在准备：{item.Name}";
-                var result = await PreparePlayerGameAsync(item.Id, token);
+                var result = await GameSessions.PrepareGameAsync(item.Id, token);
                 if (result.ExitCode is not (0 or 50))
                     _playerStatus.Text = $"准备未完成：{item.Name} · {result.Detail}";
                 return result.ExitCode == 0;
@@ -283,44 +288,6 @@ internal sealed partial class MainForm
             if (!IsDisposed) LoadStatus();
             FinishPlayerWork();
         }
-    }
-
-    private static async Task<(int ExitCode, string Detail)> PreparePlayerGameAsync(string id, CancellationToken cancellation)
-    {
-        var info = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "VniteGameCache.Agent.exe"))
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        foreach (var arg in new[] { "prepare-cache", "--game-id", id, "--cancel-stdin" }) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new IOException("无法启动缓存 Agent。");
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        var exited = process.WaitForExitAsync();
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var registration = cancellation.Register(() => cancelled.TrySetResult());
-        if (await Task.WhenAny(exited, cancelled.Task) == cancelled.Task)
-        {
-            try
-            {
-                await process.StandardInput.WriteLineAsync(Protocol.CancelPreparation);
-                await process.StandardInput.FlushAsync();
-            }
-            catch (IOException) when (process.HasExited) { }
-        }
-        await exited;
-        var detail = (await stderr).Trim().Split('\n').LastOrDefault();
-        var payload = await stdout;
-        if (string.IsNullOrWhiteSpace(detail) && process.ExitCode != 0)
-        {
-            try
-            {
-                using var result = System.Text.Json.JsonDocument.Parse(payload);
-                if (result.RootElement.TryGetProperty("error_message", out var error)) detail = error.GetString();
-            }
-            catch (System.Text.Json.JsonException) { }
-        }
-        return (process.ExitCode, string.IsNullOrWhiteSpace(detail) ? $"退出码 {process.ExitCode}" : detail);
     }
 
     private async Task ReleasePlayerSpaceAsync()

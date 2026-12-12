@@ -168,7 +168,7 @@ public static partial class AgentProgram
         var game = new GameRecord
         {
             GameId = gameId,
-            VniteGameId = gameId,
+            VniteGameId = args.Contains("--standalone") ? null : gameId,
             DisplayName = name,
             SourceRoot = Path.GetDirectoryName(archivePath)!,
             CacheRoot = cacheRoot,

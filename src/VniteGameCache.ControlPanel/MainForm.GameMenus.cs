@@ -48,6 +48,7 @@ internal sealed partial class MainForm
 
     private void AddMenuItem(string text, Action action)
     {
+        if (!AllowsAction(text)) return;
         _gameMenu.Items.Add(text, null, (_, _) => action());
     }
 
@@ -107,6 +108,7 @@ internal sealed partial class MainForm
 
     private void AddCleanupMenuItem(string text, Action action, bool enabled)
     {
+        if (!AllowsAction(text)) return;
         var item = new ToolStripMenuItem(text) { Enabled = enabled };
         item.Click += (_, _) => action();
         _cleanupDeleteMenu.Items.Add(item);

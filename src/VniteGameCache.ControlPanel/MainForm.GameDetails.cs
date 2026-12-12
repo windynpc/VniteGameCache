@@ -243,7 +243,7 @@ internal sealed partial class MainForm
                 BusyTimeoutMilliseconds: 100, ReadOnly: true));
             var history = new LaunchHistoryRepository(factory);
             var lastSuccess = history.LastSuccess(gameId);
-            var latest = history.Latest(gameId);
+            var latest = new GameSessions(factory).GetLaunchReceipt(gameId);
             var entry = lastSuccess is { } success ? $"{success.Recipe.RelativePath}（{success.Mode}）" : "暂无记录";
             return $"上次成功入口：{entry}\r\n最近一行短回执：{latest?.Line ?? "暂无记录"}\r\n" +
                 (latest?.Diagnostic is { } diagnostic ? $"启动诊断：{diagnostic}\r\n" : "");

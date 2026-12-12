@@ -132,6 +132,7 @@ internal sealed partial class MainForm
             Padding = new Padding(8, 4, 8, 4),
             Margin = new Padding(6)
         };
+        if (!AllowsAction(text)) button.Enabled = false;
         button.Click += onClick;
         return button;
     }

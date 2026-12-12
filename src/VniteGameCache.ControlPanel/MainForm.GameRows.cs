@@ -55,13 +55,14 @@ internal sealed partial class MainForm
                 var launcherShortcutPath = string.IsNullOrWhiteSpace(game.GameId) ? "" :
                     launcherPaths.FirstOrDefault(path => Path.GetFileName(path).Contains(game.GameId, StringComparison.OrdinalIgnoreCase)) ?? "";
                 var hasVerifiedVgcLauncher = !string.IsNullOrWhiteSpace(launcherShortcutPath) && File.Exists(launcherShortcutPath);
-                if (hasLaunchSource && diagnostic is null && !hasVerifiedVgcLauncher)
+                var standalone = string.IsNullOrWhiteSpace(game.VniteGameId);
+                if (!standalone && hasLaunchSource && diagnostic is null && !hasVerifiedVgcLauncher)
                 {
                     issue = AppendIssue(issue, "缺少 VGC 启动快捷方式或 Vnite 启动字段未验证");
                 }
 
-                var managedStatus = hasLaunchSource && diagnostic is null && hasVerifiedVgcLauncher ? "已接管" : "未接管";
-                var adoptStatus = managedStatus == "已接管"
+                var managedStatus = standalone ? "独立" : hasLaunchSource && diagnostic is null && hasVerifiedVgcLauncher ? "已接管" : "未接管";
+                var adoptStatus = standalone ? "独立" : managedStatus == "已接管"
                     ? (string.IsNullOrWhiteSpace(issue) ? "正常" : "需处理")
                     : "待接管";
                 var candidatePrograms = diagnostic is null

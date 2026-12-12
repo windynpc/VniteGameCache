@@ -9,7 +9,7 @@ public static partial class WrapperRunner
     private static Task<IReadOnlyList<int>> MonitorGameAsync(
         Process process, LaunchRequest request, ResolvedLaunchPlan launchPlan, WrapperOptions options,
         string workingDirectory, DateTimeOffset processStarted, GameProcessJob? processJob,
-        CancellationToken cancellationToken, Action onEvidence)
+        CancellationToken cancellationToken, Action onEvidence, Action pollStop)
     {
         var monitor = new ProcessMonitor();
         return monitor.WaitForExitTreeAsync(
@@ -24,7 +24,7 @@ public static partial class WrapperRunner
             launchPlan.AdditionalTrackingRoots,
             processJob is { AssignedProcessCount: > 0 } ? processJob.HasActiveProcesses : null,
             launchPlan.Mode == VgcLaunchMode.MTool ? launchPlan.TrackedExecutablePath : null,
-            onEvidence);
+            onEvidence, pollStop);
     }
 
     private static string? ReadExpectedProcessRoot(string gameId, string? databasePath)
