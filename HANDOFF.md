@@ -427,3 +427,33 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 **停止原因**：以只读文件句柄锁定生产 SQLite 主文件并复制到系统临时目录。复制时该库无 -wal 或 -shm。隔离副本的 migration_history 最大 schema_version 已为 6，预期为 5。副本含 266 条 games，266 条具有可用于 Vnite 回填的原始 external ID 字段。launch_sessions、save_profiles、archive_sources 的迁移前行数分别为 6、0、0。PRAGMA integrity_check 为 ok，foreign_key_check 为零行。这是副本的起始状态，未执行 Agent 迁移，也未将可回填数当作迁移后绑定验证。临时副本随预检退出清理。
 
 依据任一项未通过即停的指令，逐提交新增行脱敏扫描与命中统计尚未执行。第二闸口全部未进入。未关闭应用、备份或替换生产文件、安装插件、迁移 MTool 样本或开展实机操作。本轮没有生产 SQLite 写入、NAS 原件改动、main 合并或 Git 推送。恢复演练须以可信的 Schema 5 历史副本作为输入，当前 Schema 6 库留在原位。
+
+## V2 第一闸口补验 · Schema 6 溯源与逐提交脱敏（2026-12-13）
+
+- main（6fe10de）的最高版本为 Schema 5。1fc5bb3 将 Game Frontend Bindings 挂在 Schema 6，当前分支保持该定义。生产副本使用 migration_history，schema_migrations 不存在，PRAGMA user_version 为 0。迁移记录为 006_frontend_bindings，应用时间 2026-12-12 22:37:39.582（UTC+8）。完整 SQL SHA-256 与 1fc5bb3 的 CRLF 构建文本一致，lf 与 crlf 校验差异已区分。可确认应用的是 Phase 2A 迁移，现有进程记录未能归因到具体可执行文件或调用。先前交接中“未迁移生产库”的表述不能用来判断生产库现状。
+- 生产 SQLite 副本存在 16 张表，经 sqlite_master 枚举：archive_sources、conflict_records、directory_fingerprints、file_entries、game_frontend_bindings、game_launch_candidates、games、launch_sessions、migration_history、mutable_paths、operation_records、quarantine_entries、save_backups、save_profiles、task_records、tombstones。266 款游戏对应 266 条 vnite/default/Managed 绑定，内部 ID 和原 Vnite ID 逐条匹配。绑定未记录 last_verified_utc，迁移时间来自 migration_history。launch_sessions / save_profiles / archive_sources 分别为 6 / 0 / 0。
+- af061a4 正式包摘要回读一致。Agent 对隔离 Schema 6 副本连续执行两次 game-list，退出码均为 0。迁移历史、游戏全行、绑定全行和三张业务表全行一致。历史备份中找到两份有 266 款游戏的 Schema 5 库，选一份隔离副本执行 5 → 6。内部 ID 与游戏全行不变，266 条绑定逐一正确，三张业务表原行数为 0 / 0 / 0 且内容一致。迁移后再执行一次 Agent，结果幂等。两份受测副本前后 integrity_check 为 ok，foreign_key_check 为 0。生产库与所用历史备份的主文件及存在的旁挂文件哈希一致，临时副本已清理。无版本撞车，沿用 Schema 6。
+
+逐提交统计按新增文本行计数。同一行可落入多个类别。对照 266 个不同生产标题、本机用户名、803 个私有路径输入，并匹配通用绝对路径、本地文件 URI 与常见密钥特征。证据只保留计数及代码位置。
+
+| 提交 | 新增行 | 标题 | 用户名 | 已知私有路径 | 通用路径候选 | 本地文件 URI | 密钥特征 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a1d4243 | 130 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 186d981 | 4772 | 0 | 0 | 0 | 1 | 0 | 0 |
+| 472373e | 5773 | 0 | 0 | 0 | 2 | 0 | 0 |
+| cd7e96d | 3638 | 0 | 0 | 0 | 3 | 0 | 0 |
+| 1fc5bb3 | 209 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 52a2387 | 325 | 0 | 0 | 0 | 0 | 0 | 0 |
+| c794a7c | 464 | 0 | 0 | 0 | 0 | 0 | 0 |
+| d158457 | 167 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 28332e8 | 288 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 009e1e4 | 23 | 0 | 0 | 0 | 0 | 0 | 0 |
+| dd82ff3 | 351 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 1a4d17f | 453 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 4e29da2 | 580 | 0 | 0 | 0 | 0 | 0 | 0 |
+| af061a4 | 751 | 0 | 0 | 0 | 0 | 0 | 0 |
+| cba5797 | 8 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+6 行候选均已人工复核：1 行 Windows 系统目录回退值，4 行 7-Zip 默认安装路径，1 行控制台生成模拟游戏的路径。逐提交与累计 git diff --check 均通过。
+
+第一闸口按补验范围完成。第二闸口未执行，等待用户放行。无部署、NAS 原件或生产 SQLite 写入、main 合并或推送。
