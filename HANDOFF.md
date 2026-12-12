@@ -407,3 +407,15 @@ PlayniteSDK 6.18.0 与 net462 参考程序集通过 .NET 8 SDK 编译。适配�
 Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏菜单提供发送入口，预览核对引擎、核心脚本、松散系统与地图数据并估算文件量。默认 Store ZIP，Deflate 标注待手机兼容复测。可导出到交接 Outbox 或本机目录。只在用户确认后加入选定的当前存档或已识别的译文与补丁，支持仅存档。导出时基线依据实际入包的存档内容产生，单独保存在本机。缓存是导出读取入口，SQLite 使用只读连接。
 
 正式 Release 225 项 .NET、6 套插件及构建、74 项 ZIP 清单（含 Playnite）和 git diff --check 通过。ZIP SHA-256 为 A54D17B444622050BF3494A6C2A96BDA66BE2FF300B19B7C4C41509FCA1E0471。隔离 S05 结构样本验证根目录和 www/ 布局、ZIP 压缩方式和选项过滤；S07 结构样本验证缺 System.json、缺地图均拒绝。正式包 Agent 另以隔离库验证拒绝及成功导出，ZIP 全成员均为 Store，索引库和模拟源摘要未变。未部署或接触生产库，移动端实测留待联合验收。
+
+## V2 Phase 5C · 移动端存档接回与 Phase 5 收口（2026-12-13）
+
+5A 为 1a4d17f，5B 为 4e29da2，5C 为本提交。三笔均在 refactor/v2-architecture。Phase 4 已获用户正式验收。Playnite 真实宿主激活、菜单与计时排入后续联合实机。
+
+交接根目录有 Outbox/、Inbox/、Imported/、Conflicts/。回传需对应本机的导出编号、所选游戏和版本指纹。手机提供完整存档 ZIP，用户用导出编号关联来源。PC 未变且手机更新时，预览确认后先保存并验证 PC 快照，再同卷切换存档目录，原包移入 Imported/。仅 PC 更新保留 PC，两端内容一致跳过，两端不同更新归档 PC 和 Mobile.zip，基线缺失或版本不符暂停。预览确认包含回传包摘要及两端存档指纹。撤销先核对当前进度与接回结果，后续修改会阻止覆盖。回传支持约定的游戏内 MV/MZ 或 Ren'Py 存档；实际手机回传布局和来源关联方式待联合实测。
+
+正式发布脚本（scripts/build-release.ps1）最终通过 .NET 237 项（0 失败、0 跳过）、Vnite 6 套插件与构建、包含 Playnite 的 74 项 ZIP 清单逐项核对及 git diff --check。最终 ZIP SHA-256 为 E3A6D8CECEBB4531B4F7B5629901F0E5D0499236964A0205F161EDC3A94950C9。5C 首轮既有 LRU 只读文件清单用例失败。新样本的连接池清理已限于自身数据库，正式全量重跑通过。隔离回归包含三方判定、缺基线和版本变化、撤销和撤销阻断、中断切换的两种恢复、预览过期、路径/设备名拒绝及 ZIP 成员 CRC 校验。
+
+最终正式包 Agent 使用两个本机隔离夹具。归档夹具验证原装译文去重、本地新增与修改、干净重建、安全清缓存、LRU 后重新解压恢复，源 ZIP 摘要一致。MZ 夹具验证缺 System.json 拒绝、Store 导出、移动端更新接回、Imported/ 归档、撤销恢复。隔离 SQLite 及模拟源文件摘要一致。
+
+工作停在 Phase 5 收口，等待用户审阅。联合验收含真实 Playnite 宿主、控制台桌面交互、真实 ZScripter 往返及 Deflate 兼容性。脱敏核查、合并、推送和部署留待用户安排。本轮仅本地源码分支与隔离构建、测试，无生产库或 NAS 原件写入。

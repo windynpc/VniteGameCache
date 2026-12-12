@@ -150,6 +150,8 @@ internal sealed partial class MainForm
         cachedActions.Controls.Add(PlayerButton("开始游戏", (_, _) => LaunchGameForRow(Selected())));
         cachedActions.Controls.Add(PlayerButton("停止游戏", (_, _) => StopCurrentSession(Selected())));
         cachedActions.Controls.Add(PlayerButton("发送到 ZScripter", (_, _) => SendToZScripter(Selected())));
+        cachedActions.Controls.Add(PlayerButton("接回存档", (_, _) => ImportZScripter(Selected(), undo: false)));
+        cachedActions.Controls.Add(PlayerButton("撤销接回", (_, _) => ImportZScripter(Selected(), undo: true)));
         cachedActions.Controls.Add(PlayerButton("启动模式", (_, _) => ChangeLaunchMode(Selected())));
         cachedActions.Controls.Add(PlayerButton("添加目录", (_, _) => AddStandaloneDirectory()));
         cachedActions.Controls.Add(PlayerButton("添加压缩包", async (_, _) => await RequestArchiveImportAsync(true)));

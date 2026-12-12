@@ -43,7 +43,12 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
         var outputRoot = outbox ? Child(destination, "Outbox") : destination;
         if (!outbox && new DriveInfo(Path.GetPathRoot(outputRoot)!).DriveType != DriveType.Fixed)
             throw new IOException("本机导出请选择固定磁盘目录。");
-        Directory.CreateDirectory(outputRoot);
+        if (outbox)
+        {
+            foreach (var folder in new[] { "Outbox", "Inbox", "Imported", "Conflicts" })
+                Directory.CreateDirectory(Child(destination, folder));
+        }
+        else Directory.CreateDirectory(outputRoot);
         var id = Guid.NewGuid().ToString("N");
         var zip = Child(outputRoot, $"vgc-{id}.zip");
         var staged = zip + ".partial";
@@ -104,7 +109,7 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
         finally { File.Delete(staged); }
     }
 
-    private ExportPlan Plan(GameRecord game, ZScripterExportOptions options)
+    private ExportPlan Plan(GameRecord game, ZScripterExportOptions options, bool allowMissingSave = false)
     {
         if (!Directory.Exists(game.CacheRoot) || !CacheStaging.IsUnlinkedDirectory(game.CacheRoot))
             return new(new("Unknown", ["请先准备完整的本地游戏缓存。"], 0, 0, []), [], null);
@@ -185,7 +190,8 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
             new[] { webRoot + "save", "save" }.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var saveDirectories = saveOptions.Where(path => Directory.Exists(Child(game.CacheRoot, path))).ToArray();
         var selectedSave = options.SaveDirectory;
-        if (selectedSave is not null && !saveDirectories.Contains(selectedSave, StringComparer.Ordinal))
+        if (selectedSave is not null && !(allowMissingSave ? saveOptions : saveDirectories)
+            .Contains(selectedSave, StringComparer.Ordinal))
             issues.Add("请选择已确认的游戏内存档目录。");
         if (!options.IncludeGame && selectedSave is null) issues.Add("仅导出存档时必须选择存档目录。");
         var body = files.Values.Where(file => !IsSave(file.Path) && !IsPatch(file.Path))
@@ -204,10 +210,11 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
         }) : null;
 
         var included = files.Values.Where(file =>
-                selectedSave is not null && file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase) ||
+                selectedSave is not null && file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase) &&
+                    IsSupportedSave(selectedSave, file.Path[(selectedSave.Length + 1)..]) ||
                 options.IncludeGame && !IsSave(file.Path) && (options.IncludeTranslation || !IsPatch(file.Path)))
             .OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (selectedSave is not null && !included.Any(file => file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase)))
+        if (!allowMissingSave && selectedSave is not null && !included.Any(file => file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase)))
             issues.Add("所选存档目录没有可导出的存档。");
         return new(new(engine, issues, included.Sum(file => file.Size), included.Length, saveDirectories), included, version);
 

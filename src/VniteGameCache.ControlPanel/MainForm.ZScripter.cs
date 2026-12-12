@@ -100,7 +100,7 @@ internal sealed partial class MainForm
                 {
                     var result = await Task.Run(() => service.Export(row.GameId, options, directory, outbox));
                     MessageBox.Show(dialog, result.ZipPath + (result.ExportId is { } id
-                        ? $"\n存档导出编号 {id}" : ""), "导出完成");
+                        ? $"\n存档导出编号 {id}\n回传完整存档 ZIP 时请使用 {ZScripterHandoff.ReturnFileName(id)}，放入交接目录的 Inbox/。" : ""), "导出完成");
                     dialog.Close();
                 }
                 catch (Exception error) { MessageBox.Show(dialog, error.Message, "导出失败"); }
@@ -113,6 +113,79 @@ internal sealed partial class MainForm
             dialog.ShowDialog(this);
         }
         catch (Exception error) { MessageBox.Show(this, error.Message, "ZScripter 导出"); }
+    }
+
+    private void ImportSelectedZScripter() => ImportZScripter(GetSelectedRow(), undo: false);
+    private void UndoSelectedZScripter() => ImportZScripter(GetSelectedRow(), undo: true);
+
+    private async void ImportZScripter(GameRow? row, bool undo)
+    {
+        if (row is null || string.IsNullOrWhiteSpace(row.GameId)) return;
+        try
+        {
+            var root = PickHandoffFolder("选择 ZScripter 交接根目录", remember: true);
+            if (root is null) return;
+
+            var subdirectory = undo ? "Imported" : "Inbox";
+            using var picker = new OpenFileDialog
+            {
+                Title = undo ? "选择已接回的存档 ZIP" : "选择 Inbox 中的回传 ZIP",
+                InitialDirectory = Path.Combine(root, subdirectory), Filter = "回传存档 ZIP|vgc-*-return.zip"
+            };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            var filename = Path.GetFileName(picker.FileName);
+            const string suffix = "-return.zip";
+            if (!filename.StartsWith("vgc-", StringComparison.Ordinal) || !filename.EndsWith(suffix, StringComparison.Ordinal) ||
+                !string.Equals(Path.GetDirectoryName(picker.FileName), picker.InitialDirectory, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"请在 {subdirectory}/ 选择名为 vgc-导出编号-return.zip 的回传包。");
+            var id = filename[4..^suffix.Length];
+            var service = MobileHandoff();
+            if (undo)
+            {
+                if (MessageBox.Show(this, $"恢复「{row.Name}」接回前的存档快照？\n当前存档已有后续改动时会停止。",
+                    "撤销存档接回", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                var undone = await Task.Run(() => service.UndoReturn(row.GameId, root, id));
+                MessageBox.Show(this, $"已恢复接回前的存档。\n{undone.Path}", "撤销存档接回");
+                return;
+            }
+
+            var preview = await Task.Run(() => service.PreviewReturn(row.GameId, root, id));
+            var message = preview.Status switch
+            {
+                ZScripterReturnStatus.MissingBaseline => "找不到此游戏和导出编号对应的本机基线。导入已暂停。",
+                ZScripterReturnStatus.VersionMismatch => "当前游戏版本与导出基线不匹配。导入已暂停。",
+                ZScripterReturnStatus.Identical => "PC 与手机存档一致，已跳过。",
+                ZScripterReturnStatus.PcAhead => "PC 有新进度，手机仍为导出时版本。已保留 PC 进度。",
+                ZScripterReturnStatus.MobileAhead => "PC 仍为导出时版本。确认后先备份 PC 存档，再接回移动端进度。",
+                ZScripterReturnStatus.Conflict => "两端分别有不同更新。确认后将两份副本保存到 Conflicts/。",
+                ZScripterReturnStatus.RecoveryRequired => "检测到上次存档切换中断，确认后核对并恢复。",
+                ZScripterReturnStatus.Imported => "PC 已接回存档，可核对并完成回传包归档。",
+                _ => "这个编号的导入已撤销。"
+            };
+            if (preview.Confirmation is null || preview.Status is ZScripterReturnStatus.Identical or ZScripterReturnStatus.PcAhead)
+            {
+                MessageBox.Show(this, message, "移动端存档");
+                return;
+            }
+
+            var changes = preview.SaveDirectory is { } scope
+                ? $"\n\n存档目录 {scope}\nPC {preview.PcFiles} 个，手机 {preview.MobileFiles} 个\n新增 {preview.Added}，替换 {preview.Replaced}，移除 {preview.Removed}" +
+                  "\n请确认这是从本次导出安装的游戏中回传的一整份存档。"
+                : "";
+            if (MessageBox.Show(this, $"{row.Name}\n{message}{changes}", "确认移动端存档",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+            var result = await Task.Run(() => service.ApplyReturn(row.GameId, root, id, preview.Confirmation));
+            var receipt = result.Status switch
+            {
+                "imported" => "已接回并归档原包。",
+                "conflict_saved" => "两端副本已保存，PC 活动存档保留。",
+                "undone" => "接回已撤销。",
+                _ => "中断处理已完成，请重新预览。"
+            };
+            MessageBox.Show(this, $"{receipt}\n{result.Path}", "移动端存档");
+        }
+        catch (Exception error) { MessageBox.Show(this, error.Message, "移动端存档"); }
     }
 
     private string? _handoffFolder;

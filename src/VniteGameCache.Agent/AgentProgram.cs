@@ -12,6 +12,8 @@ public static partial class AgentProgram
         if (args.Length >= 2 && args[0] == "playnite") return PlayniteCommand(args);
         if (args.Length > 0 && args[0] is "zscripter-export" or "zscripter-export-preview")
             return await ZScripterExportCliAsync(args);
+        if (args.Length > 0 && args[0] is "zscripter-return-preview" or "zscripter-return-apply" or "zscripter-return-undo")
+            return await ZScripterReturnCliAsync(args);
 
         if (args.Length > 0 && args[0].Equals("save-radar-worker", StringComparison.OrdinalIgnoreCase))
         {

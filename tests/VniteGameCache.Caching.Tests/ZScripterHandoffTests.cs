@@ -65,15 +65,29 @@ public sealed partial class ZScripterHandoffTests
         Assert.False(Directory.Exists(sample.Handoff));
     }
 
+    [Fact]
+    public void RenPy_requires_engine_and_game_scripts()
+    {
+        using var sample = new Sample(seedMZ: false);
+        sample.Write("renpy/__init__.py", "init");
+        sample.Write("renpy/bootstrap.py", "bootstrap");
+        var preview = sample.Service.PreviewExport(sample.Game.GameId, new());
+        Assert.Equal("Ren'Py", preview.Engine);
+        Assert.Contains(preview.Issues, issue => issue.Contains("game/"));
+        sample.Write("game/script.rpy", "label start:");
+        Assert.True(sample.Service.PreviewExport(sample.Game.GameId, new()).Ready);
+    }
+
     private sealed class Sample : IDisposable
     {
         private readonly string root = Path.Combine(Path.GetTempPath(), "vgc-zs-" + Guid.NewGuid().ToString("N"));
+        private readonly string connectionString;
         public string Handoff => Path.Combine(root, "exchange");
         public string State => Path.Combine(root, "state");
         public GameRecord Game { get; }
         public ZScripterHandoff Service { get; }
 
-        public Sample(string layout = "")
+        public Sample(string layout = "", bool seedMZ = true)
         {
             var source = Path.Combine(root, "source");
             var cache = Path.Combine(root, "cache");
@@ -85,7 +99,9 @@ public sealed partial class ZScripterHandoffTests
             var factory = new SqliteConnectionFactory(options);
             new MigrationRunner(factory).Initialize();
             new GameRepository(factory).Create(Game);
+            using (var database = factory.OpenConnection()) connectionString = database.ConnectionString;
             Service = new ZScripterHandoff(new SqliteConnectionFactory(options with { ReadOnly = true }), State);
+            if (!seedMZ) return;
             foreach (var script in new[] { "core", "managers", "objects", "scenes", "sprites", "windows" })
                 Write(layout + "js/rmmz_" + script + ".js", new string('x', 512));
             Write(layout + "js/main.js", "main");
@@ -104,7 +120,8 @@ public sealed partial class ZScripterHandoffTests
 
         public void Dispose()
         {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            using var database = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearPool(database);
             Directory.Delete(root, recursive: true);
         }
     }

@@ -33,4 +33,35 @@ public static partial class AgentProgram
             return 20;
         }
     }
+    private static async Task<int> ZScripterReturnCliAsync(string[] args)
+    {
+        try
+        {
+            var gameId = RequireOption(args, "--game-id");
+            var root = RequireOption(args, "--handoff-root");
+            var exportId = RequireOption(args, "--export-id");
+            var factory = OpenReadOnlyFactory(ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath());
+            var service = new ZScripterHandoff(factory, ZScripterHandoff.DefaultRoot);
+            switch (args[0])
+            {
+                case "zscripter-return-preview":
+                    var preview = service.PreviewReturn(gameId, root, exportId);
+                    await WriteJsonAsync(preview);
+                    return preview.Status is ZScripterReturnStatus.MissingBaseline or ZScripterReturnStatus.VersionMismatch ? 20 : 0;
+                case "zscripter-return-apply":
+                    await WriteJsonAsync(service.ApplyReturn(gameId, root, exportId, RequireOption(args, "--confirmation")));
+                    return 0;
+                default:
+                    await WriteJsonAsync(service.UndoReturn(gameId, root, exportId));
+                    return 0;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidDataException or System.Text.Json.JsonException)
+        {
+            await WriteJsonAsync(new { success = false, error = error.Message });
+            return 20;
+        }
+    }
+
 }
