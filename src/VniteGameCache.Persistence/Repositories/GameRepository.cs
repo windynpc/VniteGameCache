@@ -1,0 +1,187 @@
+using Microsoft.Data.Sqlite;
+
+namespace VniteGameCache.Persistence;
+
+public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepository
+{
+    public void Create(GameRecord game)
+    {
+        using var connection = factory.OpenConnection();
+        ExecuteUpsert(connection, game, insertOnly: true);
+    }
+
+    public GameRecord? GetById(string gameId)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM games WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadGame(reader) : null;
+    }
+
+    public GameRecord? GetByVniteGameId(string vniteGameId)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM games WHERE vnite_game_id = $vnite_game_id;";
+        command.Parameters.AddWithValue("$vnite_game_id", vniteGameId);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadGame(reader) : null;
+    }
+
+    public IReadOnlyList<GameRecord> List()
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM games ORDER BY display_name;";
+        using var reader = command.ExecuteReader();
+        var games = new List<GameRecord>();
+        while (reader.Read()) games.Add(ReadGame(reader));
+        return games;
+    }
+
+    public void Update(GameRecord game)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        AddGameParameters(command, game with { UpdatedUtc = DateTimeOffset.UtcNow });
+        command.CommandText = GameUpdateSql + " WHERE game_id = $game_id;";
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {game.GameId}");
+    }
+
+    public void Upsert(GameRecord game)
+    {
+        using var connection = factory.OpenConnection();
+        ExecuteUpsert(connection, game, insertOnly: false);
+    }
+
+    public void Delete(string gameId)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM games WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.ExecuteNonQuery();
+    }
+
+    private static void ExecuteUpsert(SqliteConnection connection, GameRecord game, bool insertOnly)
+    {
+        using var command = connection.CreateCommand();
+        AddGameParameters(command, game);
+        command.CommandText = insertOnly
+            ? GameInsertSql
+            : GameInsertSql + " ON CONFLICT(game_id) DO UPDATE SET " + GameSetSql + ";";
+        command.ExecuteNonQuery();
+    }
+
+    private const string GameInsertSql = """
+        INSERT INTO games(game_id, vnite_game_id, display_name, source_root, cache_root, executable_path, arguments_json,
+        working_directory, launch_policy, cache_policy, verification_policy, source_revision, cache_revision,
+        last_full_scan_utc, last_incremental_scan_utc, last_played_utc, cache_size_bytes, is_pinned, cache_status,
+        contains_possible_save_data, pending_manual_save_backup, last_cache_refresh_utc,
+        management_intent, launch_mode_override, executable_relative_path, working_directory_relative_path,
+        created_utc, updated_utc)
+        VALUES($game_id, $vnite_game_id, $display_name, $source_root, $cache_root, $executable_path, $arguments_json,
+        $working_directory, $launch_policy, $cache_policy, $verification_policy, $source_revision, $cache_revision,
+        $last_full_scan_utc, $last_incremental_scan_utc, $last_played_utc, $cache_size_bytes, $is_pinned, $cache_status,
+        $contains_possible_save_data, $pending_manual_save_backup, $last_cache_refresh_utc,
+        $management_intent, $launch_mode_override, $executable_relative_path, $working_directory_relative_path,
+        $created_utc, $updated_utc)
+        """;
+
+    private const string GameSetSql = """
+        vnite_game_id=excluded.vnite_game_id, display_name=excluded.display_name, source_root=excluded.source_root,
+        cache_root=excluded.cache_root, executable_path=excluded.executable_path, arguments_json=excluded.arguments_json,
+        working_directory=excluded.working_directory, launch_policy=excluded.launch_policy, cache_policy=excluded.cache_policy,
+        verification_policy=excluded.verification_policy, source_revision=excluded.source_revision, cache_revision=excluded.cache_revision,
+        last_full_scan_utc=excluded.last_full_scan_utc, last_incremental_scan_utc=excluded.last_incremental_scan_utc,
+        last_played_utc=excluded.last_played_utc, cache_size_bytes=excluded.cache_size_bytes, is_pinned=excluded.is_pinned,
+        cache_status=excluded.cache_status, contains_possible_save_data=excluded.contains_possible_save_data,
+        pending_manual_save_backup=excluded.pending_manual_save_backup, last_cache_refresh_utc=excluded.last_cache_refresh_utc,
+        management_intent=excluded.management_intent, launch_mode_override=excluded.launch_mode_override,
+        executable_relative_path=excluded.executable_relative_path,
+        working_directory_relative_path=excluded.working_directory_relative_path,
+        updated_utc=excluded.updated_utc
+        """;
+
+    private const string GameUpdateSql = """
+        UPDATE games SET
+        vnite_game_id=$vnite_game_id, display_name=$display_name, source_root=$source_root,
+        cache_root=$cache_root, executable_path=$executable_path, arguments_json=$arguments_json,
+        working_directory=$working_directory, launch_policy=$launch_policy, cache_policy=$cache_policy,
+        verification_policy=$verification_policy, source_revision=$source_revision, cache_revision=$cache_revision,
+        last_full_scan_utc=$last_full_scan_utc, last_incremental_scan_utc=$last_incremental_scan_utc,
+        last_played_utc=$last_played_utc, cache_size_bytes=$cache_size_bytes, is_pinned=$is_pinned,
+        cache_status=$cache_status, contains_possible_save_data=$contains_possible_save_data,
+        pending_manual_save_backup=$pending_manual_save_backup, last_cache_refresh_utc=$last_cache_refresh_utc,
+        management_intent=$management_intent, launch_mode_override=$launch_mode_override,
+        executable_relative_path=$executable_relative_path,
+        working_directory_relative_path=$working_directory_relative_path,
+        updated_utc=$updated_utc
+        """;
+
+    private static void AddGameParameters(SqliteCommand command, GameRecord game)
+    {
+        command.Parameters.AddWithValue("$game_id", game.GameId);
+        command.Parameters.AddWithValue("$vnite_game_id", (object?)game.VniteGameId ?? DBNull.Value);
+        command.Parameters.AddWithValue("$display_name", game.DisplayName);
+        command.Parameters.AddWithValue("$source_root", game.SourceRoot);
+        command.Parameters.AddWithValue("$cache_root", game.CacheRoot);
+        command.Parameters.AddWithValue("$executable_path", game.ExecutablePath);
+        command.Parameters.AddWithValue("$arguments_json", game.ArgumentsJson);
+        command.Parameters.AddWithValue("$working_directory", game.WorkingDirectory);
+        command.Parameters.AddWithValue("$launch_policy", DbConvert.Enum(game.LaunchPolicy));
+        command.Parameters.AddWithValue("$cache_policy", DbConvert.Enum(game.CachePolicy));
+        command.Parameters.AddWithValue("$verification_policy", DbConvert.Enum(game.VerificationPolicy));
+        command.Parameters.AddWithValue("$source_revision", game.SourceRevision);
+        command.Parameters.AddWithValue("$cache_revision", game.CacheRevision);
+        command.Parameters.AddWithValue("$last_full_scan_utc", (object?)DbConvert.Utc(game.LastFullScanUtc) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$last_incremental_scan_utc", (object?)DbConvert.Utc(game.LastIncrementalScanUtc) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$last_played_utc", (object?)DbConvert.Utc(game.LastPlayedUtc) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$cache_size_bytes", game.CacheSizeBytes);
+        command.Parameters.AddWithValue("$is_pinned", game.IsPinned ? 1 : 0);
+        command.Parameters.AddWithValue("$cache_status", DbConvert.Enum(game.CacheStatus));
+        command.Parameters.AddWithValue("$contains_possible_save_data", game.ContainsPossibleSaveData ? 1 : 0);
+        command.Parameters.AddWithValue("$pending_manual_save_backup", game.PendingManualSaveBackup ? 1 : 0);
+        command.Parameters.AddWithValue("$last_cache_refresh_utc", (object?)DbConvert.Utc(game.LastCacheRefreshUtc) ?? DBNull.Value);
+        command.Parameters.AddWithValue("$management_intent", DbConvert.Enum(game.ManagementIntent));
+        command.Parameters.AddWithValue("$launch_mode_override", DbConvert.Enum(game.LaunchModeOverride));
+        command.Parameters.AddWithValue("$executable_relative_path", (object?)game.ExecutableRelativePath ?? DBNull.Value);
+        command.Parameters.AddWithValue("$working_directory_relative_path", (object?)game.WorkingDirectoryRelativePath ?? DBNull.Value);
+        command.Parameters.AddWithValue("$created_utc", DbConvert.Utc(game.CreatedUtc));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(game.UpdatedUtc));
+    }
+
+    internal static GameRecord ReadGame(SqliteDataReader reader) => new()
+    {
+        GameId = reader.String("game_id"),
+        VniteGameId = reader.NullableString("vnite_game_id"),
+        DisplayName = reader.String("display_name"),
+        SourceRoot = reader.String("source_root"),
+        CacheRoot = reader.String("cache_root"),
+        ExecutablePath = reader.String("executable_path"),
+        ArgumentsJson = reader.String("arguments_json"),
+        WorkingDirectory = reader.String("working_directory"),
+        LaunchPolicy = DbConvert.Enum<LaunchPolicy>(reader.String("launch_policy")),
+        CachePolicy = DbConvert.Enum<CachePolicy>(reader.String("cache_policy")),
+        VerificationPolicy = DbConvert.Enum<VerificationPolicy>(reader.String("verification_policy")),
+        SourceRevision = reader.Int64("source_revision"),
+        CacheRevision = reader.Int64("cache_revision"),
+        LastFullScanUtc = DbConvert.DateOrNull(reader.NullableString("last_full_scan_utc")),
+        LastIncrementalScanUtc = DbConvert.DateOrNull(reader.NullableString("last_incremental_scan_utc")),
+        LastPlayedUtc = DbConvert.DateOrNull(reader.NullableString("last_played_utc")),
+        CacheSizeBytes = reader.Int64("cache_size_bytes"),
+        IsPinned = reader.Int64("is_pinned") == 1,
+        ContainsPossibleSaveData = reader.Int64("contains_possible_save_data") == 1,
+        PendingManualSaveBackup = reader.Int64("pending_manual_save_backup") == 1,
+        LastCacheRefreshUtc = DbConvert.DateOrNull(reader.NullableString("last_cache_refresh_utc")),
+        ManagementIntent = DbConvert.Enum<ManagementIntent>(reader.String("management_intent")),
+        LaunchModeOverride = DbConvert.Enum<GameLaunchModeOverride>(reader.String("launch_mode_override")),
+        ExecutableRelativePath = reader.NullableString("executable_relative_path"),
+        WorkingDirectoryRelativePath = reader.NullableString("working_directory_relative_path"),
+        CacheStatus = DbConvert.Enum<CacheStatus>(reader.String("cache_status")),
+        CreatedUtc = DbConvert.Date(reader.String("created_utc")),
+        UpdatedUtc = DbConvert.Date(reader.String("updated_utc"))
+    };
+}

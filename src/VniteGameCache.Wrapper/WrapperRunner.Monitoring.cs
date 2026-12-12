@@ -1,0 +1,48 @@
+using System.Diagnostics;
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Wrapper;
+
+public static partial class WrapperRunner
+{
+    private static Task<IReadOnlyList<int>> MonitorGameAsync(
+        Process process, LaunchRequest request, ResolvedLaunchPlan launchPlan, WrapperOptions options,
+        string workingDirectory, DateTimeOffset processStarted, GameProcessJob? processJob,
+        CancellationToken cancellationToken, Action onEvidence)
+    {
+        var monitor = new ProcessMonitor();
+        return monitor.WaitForExitTreeAsync(
+            process,
+            request.AdditionalProcessNames.Concat(new[] { Path.GetFileNameWithoutExtension(launchPlan.TrackedExecutablePath) }).ToArray(),
+            ReadExpectedProcessRoot(request.GameId, options.DatabasePath) ?? workingDirectory,
+            processStarted,
+            TimeSpan.FromSeconds(20),
+            TimeSpan.FromSeconds(2),
+            cancellationToken,
+            launchPlan.RestrictDescendantsToExpectedRoot,
+            launchPlan.AdditionalTrackingRoots,
+            processJob is { AssignedProcessCount: > 0 } ? processJob.HasActiveProcesses : null,
+            launchPlan.Mode == VgcLaunchMode.MTool ? launchPlan.TrackedExecutablePath : null,
+            onEvidence);
+    }
+
+    private static string? ReadExpectedProcessRoot(string gameId, string? databasePath)
+    {
+        try
+        {
+            var options = string.IsNullOrWhiteSpace(databasePath)
+                ? new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())
+                : new DatabaseOptions(databasePath);
+            var factory = new SqliteConnectionFactory(options);
+            new MigrationRunner(factory).Initialize();
+            var repository = new GameRepository(factory);
+            var game = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
+            return string.IsNullOrWhiteSpace(game?.CacheRoot) ? null : Path.GetFullPath(game.CacheRoot);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
