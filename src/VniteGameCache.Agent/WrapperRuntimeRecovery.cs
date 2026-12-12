@@ -15,7 +15,7 @@ public static class WrapperRuntimeRecovery
         WrapperRuntimeSession session,
         Func<WrapperRuntimeSession, WrapperProcessState> probe)
     {
-        return probe(session) == WrapperProcessState.Stopped && repository.Complete(session);
+        return probe(session) == WrapperProcessState.Stopped && repository.Complete(session, externallyStopped: true);
     }
 
     internal static WrapperProcessState Probe(WrapperRuntimeSession session)

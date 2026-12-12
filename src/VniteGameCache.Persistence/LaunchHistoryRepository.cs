@@ -7,6 +7,8 @@ public sealed record LaunchReceipt(string Line, string? Diagnostic, LaunchRecipe
 
 public sealed class LaunchHistoryRepository(SqliteConnectionFactory factory)
 {
+    internal const string WaitingForExit = " → 等待退出";
+
     public (string Mode, LaunchRecipe Recipe)? LastSuccess(string gameId, string? mode = null)
     {
         var result = Read(gameId, mode, recipeOnly: true);
@@ -35,8 +37,12 @@ public sealed class LaunchHistoryRepository(SqliteConnectionFactory factory)
         command.Parameters.AddWithValue("$recipe", recipeOnly ? 1 : 0);
         using var reader = command.ExecuteReader();
         return reader.Read() && JsonSerializer.Deserialize<LaunchReceipt>(reader.GetString(1)) is { } receipt
-            ? (reader.GetString(0), reader.GetBoolean(2)
-                ? receipt with { Line = receipt.Line + " → 会话已结束", Diagnostic = receipt.Diagnostic ?? "Wrapper 未记录正常退出结果" }
+            ? (reader.GetString(0), reader.GetBoolean(2) && receipt.Line.Contains(WaitingForExit, StringComparison.Ordinal)
+                ? receipt with
+                {
+                    Line = receipt.Line.Replace(WaitingForExit, " → 会话已结束", StringComparison.Ordinal),
+                    Diagnostic = receipt.Diagnostic ?? "Wrapper 未记录正常退出结果"
+                }
                 : receipt) : null;
     }
 

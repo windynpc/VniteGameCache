@@ -53,7 +53,7 @@ public sealed class WrapperRuntimeRepository(SqliteConnectionFactory factory)
         return sessions;
     }
 
-    public bool Complete(WrapperRuntimeSession session)
+    public bool Complete(WrapperRuntimeSession session, bool externallyStopped = false)
     {
         using var connection = factory.OpenConnection();
         using var transaction = connection.BeginTransaction();
@@ -69,7 +69,22 @@ public sealed class WrapperRuntimeRepository(SqliteConnectionFactory factory)
             """;
         AddIdentity(command, session);
         if (command.ExecuteNonQuery() == 0) return false;
-        command.CommandText = "UPDATE launch_sessions SET completed_utc = $now WHERE launch_session_id = $session;";
+        command.CommandText = """
+            UPDATE launch_sessions SET completed_utc = $now,
+                agent_result_json = CASE
+                    WHEN $external = 0 OR exit_code IS NOT NULL OR NOT json_valid(agent_result_json)
+                        THEN agent_result_json
+                    WHEN json_type(agent_result_json, '$.launchReceipt.Line') = 'text'
+                      AND instr(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting) > 0
+                        THEN json_set(agent_result_json, '$.launchReceipt.Line',
+                            replace(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting, $stopped))
+                    ELSE agent_result_json
+                END
+            WHERE launch_session_id = $session;
+            """;
+        command.Parameters.AddWithValue("$external", externallyStopped);
+        command.Parameters.AddWithValue("$waiting", LaunchHistoryRepository.WaitingForExit);
+        command.Parameters.AddWithValue("$stopped", " → 已停止并恢复 Ready");
         command.ExecuteNonQuery();
         transaction.Commit();
         return true;
