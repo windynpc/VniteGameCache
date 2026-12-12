@@ -191,8 +191,9 @@ function deleteVgcShortcutForGame(gameId, shortcutPath) {
   return { deleted, skipped }
 }
 
+const { guardRouteWrite } = require('./route-guard')
 module.exports = {
-  clearTakeoverProperties,
+  clearTakeoverProperties: guardRouteWrite(clearTakeoverProperties),
   createClearedTakeoverLocalDoc,
   selectClearTakeoverTargets
 }

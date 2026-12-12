@@ -180,9 +180,10 @@ async function rollbackSingleEntryFromPerGameWrapper(payload = {}) {
   return result
 }
 
+const { guardRouteWrite } = require('./route-guard')
 module.exports = {
   getPerGameWrapperStatus,
-  migrateSingleEntryToPerGameWrapper,
+  migrateSingleEntryToPerGameWrapper: guardRouteWrite(migrateSingleEntryToPerGameWrapper),
   upgradeSingleEntryPerGameWrapper,
-  rollbackSingleEntryFromPerGameWrapper
+  rollbackSingleEntryFromPerGameWrapper: guardRouteWrite(rollbackSingleEntryFromPerGameWrapper)
 }

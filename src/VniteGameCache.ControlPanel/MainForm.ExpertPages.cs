@@ -21,6 +21,10 @@ internal sealed partial class MainForm
         var text = CreateReadonlyPageText();
         text.Text = BuildRepairPageText();
         var buttons = CreatePageButtonBar(
+            ("检查可还原性", () => RunRestorePlan(text, "check")),
+            ("预览还原计划", () => RunRestorePlan(text, "preview")),
+            ("执行全部安全还原", () => RunRestorePlan(text, "apply")),
+            ("恢复上次接管状态", () => RunRestorePlan(text, "undo")),
             ("检查接管一致性", () => RequestTakeoverConsistency(apply: false)),
             ("一键安全修复", () => RequestTakeoverConsistency(apply: true)),
             ("批量重新接管", () => BatchReAdoptSelected()),

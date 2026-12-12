@@ -1017,6 +1017,7 @@ module.exports = {
   getPerGameWrapperPaths,
   commandLineMatchesGameId,
   probeWrapperProcessState,
+  queryWrapperProcesses,
   isPerGameWrapperProcessRunning,
   buildCanonicalShortcutArgs,
   preparePerGameWrapperMigration,

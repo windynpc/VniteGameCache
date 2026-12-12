@@ -13,7 +13,7 @@ internal sealed partial class MainForm
         "vnite", "app", "plugins", "vnite-game-cache", "manifest.json"));
 
     private static bool AllowsAction(string label) => HasVnite ||
-        !new[] { "接管", "自动修复", "手动修复", "Vnite", "自动发现结果", "导入结果" }.Any(label.Contains);
+        !new[] { "接管", "还原", "一致性", "自动修复", "手动修复", "Vnite", "自动发现结果", "导入结果" }.Any(label.Contains);
 
     private static GameSessions Sessions() =>
         new(new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())));

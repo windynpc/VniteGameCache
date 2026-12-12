@@ -1,12 +1,11 @@
 const pluginState = require('./state')
 
 const {
-  isManagedGame,
   safeGetGameLocal,
   createWrapperManagedGameLocalDoc,
   createSourceGameLocalDoc
 } = require('./game-documents')
-const { launchBackupKey, getLauncherMonitorPath } = require('./routes')
+const { getLauncherMonitorPath } = require('./routes')
 const { getWrapperLauncherPath, readSqliteGameIdentityMap, findVgcTakeoverEvidence } = require('./takeover-evidence')
 const { inspectVgcShortcut, resolveShortcutGameRecord } = require('./shortcut-inspection')
 const { isWrapperManagedLocalDocComplete, getLocalDirectoryRoot } = require('./launch-source')
@@ -18,23 +17,8 @@ const {
 const { adoptExistingVniteGames } = require('./adoption')
 const { validateWrapperLauncherPath, setGameLocalWithRollback } = require('./game-writes')
 
-async function restoreLaunchRoutes() {
-  const gameDb = pluginState.apiRef?.GameDB
-  if (!gameDb || typeof gameDb.getAllGames !== 'function' || typeof gameDb.setGameLocal !== 'function') {
-    return { restored_count: 0, restored: [], reason: 'GameDB is unavailable' }
-  }
-
-  const allGames = await gameDb.getAllGames()
-  const restored = []
-  for (const [gameId, gameDoc] of Object.entries(allGames || {})) {
-    if (!isManagedGame(gameDoc)) continue
-    const backup = await pluginState.apiRef.PluginDB.getValue(launchBackupKey(gameId), null)
-    if (!backup?.local_doc) continue
-    await gameDb.setGameLocal(gameId, backup.local_doc)
-    restored.push({ game_id: gameId, restored_from: backup.reason || 'backup' })
-  }
-
-  return { restored_count: restored.length, restored, timestamp_utc: new Date().toISOString() }
+async function restoreLaunchRoutes(request = { action: 'check' }) {
+  return require('./restore').restore(request)
 }
 
 async function scanTakeoverResidue(payload = {}) {

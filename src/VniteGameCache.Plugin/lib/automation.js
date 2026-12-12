@@ -58,6 +58,7 @@ function isAutomaticArchiveExecutable(candidate) {
 
 async function runAutoArchiveDiscovery() {
   if (pluginState.autoAdoptRunning || !pluginState.apiRef || isMaintenanceModeEnabled() ||
+      await pluginState.apiRef.PluginDB.getValue('restorePaused', false) ||
       !(await pluginState.apiRef.PluginDB.getValue('autoDiscoverArchives', false))) return
   const root = String(await pluginState.apiRef.PluginDB.getValue('libraryRoot', '') || '').trim()
   if (!root || !fs.existsSync(root)) return
@@ -177,7 +178,7 @@ async function runAutoAdoptExisting(reason) {
 
   pluginState.autoAdoptRunning = true
   try {
-    if (isMaintenanceModeEnabled()) {
+    if (isMaintenanceModeEnabled() || await pluginState.apiRef.PluginDB.getValue('restorePaused', false)) {
       await log('auto_adopt_existing_skipped', { reason, maintenance_mode: true })
       return
     }

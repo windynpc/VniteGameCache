@@ -319,4 +319,9 @@ function classifyAdoptApplyFailure(error) {
   return 'apply_failed'
 }
 
-module.exports = { migrateLaunchRoutes, adoptExistingVniteGames, createTakeoverStats }
+const { guardRouteWrite } = require('./route-guard')
+module.exports = {
+  migrateLaunchRoutes: guardRouteWrite(migrateLaunchRoutes, options => options.apply),
+  adoptExistingVniteGames: guardRouteWrite(adoptExistingVniteGames, options => options.apply),
+  createTakeoverStats
+}

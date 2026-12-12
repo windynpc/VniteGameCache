@@ -52,7 +52,7 @@ async function activate(api) {
   await syncSharedSettings(api)
   await registerToolboxShortcuts(api)
   await registerManagedLauncherPreset(api)
-  if (isMaintenanceModeEnabled()) {
+  if (isMaintenanceModeEnabled() || await api.PluginDB.getValue('restorePaused', false)) {
     await log('maintenance_mode_active', { reason: 'auto launch-route migration skipped' })
   } else {
     migrateLaunchRoutes({ apply: true })
@@ -112,11 +112,7 @@ async function activate(api) {
     return result
   })
 
-  api.ipc.handle('vgc:launch-route-restore', async () => {
-    const result = await restoreLaunchRoutes()
-    await api.PluginDB.setValue('lastLaunchRouteRestore', result)
-    return result
-  })
+  api.ipc.handle('vgc:launch-route-restore', async (_event, request) => restoreLaunchRoutes(request))
 
   api.ipc.handle('vgc:adopt-existing-dry-run', async (_event, payload) => {
     const result = await adoptExistingVniteGames({ apply: false, payload: payload || {} })

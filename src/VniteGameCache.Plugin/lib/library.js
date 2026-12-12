@@ -152,4 +152,5 @@ async function getRendererDiagnostics() {
   }
 }
 
-module.exports = { tryApplyVniteEntries, runArchiveImport, getRendererDiagnostics }
+const { guardRouteWrite } = require('./route-guard')
+module.exports = { tryApplyVniteEntries: guardRouteWrite(tryApplyVniteEntries), runArchiveImport: guardRouteWrite(runArchiveImport), getRendererDiagnostics }

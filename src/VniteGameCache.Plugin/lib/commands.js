@@ -42,6 +42,23 @@ async function runControlCommandRequest() {
     return
   }
 
+  const restorePath = path.join(getCommandsRoot(), 'restore-plan-request.json')
+  if (fs.existsSync(restorePath)) {
+    const resultPath = path.join(getCommandsRoot(), 'restore-plan-result.json')
+    let request
+    try {
+      request = JSON.parse(fs.readFileSync(restorePath, 'utf8').replace(/^\uFEFF/, ''))
+      fs.rmSync(restorePath)
+      const age = Date.now() - Date.parse(request.requested_utc)
+      if (!Number.isFinite(age) || age < 0 || age > 60000) throw Error('请求已过期')
+      const result = await require('./restore').restore(request)
+      writeCommandResult(resultPath, { ...result, request_id: request.request_id })
+    } catch (error) {
+      writeCommandResult(resultPath, { request_id: request?.request_id, error: error.message })
+    }
+    return
+  }
+
   const archiveRequestPath = path.join(getCommandsRoot(), 'archive-import-request.json')
   if (fs.existsSync(archiveRequestPath)) {
     const resultPath = path.join(getCommandsRoot(), 'archive-import-result.json')
