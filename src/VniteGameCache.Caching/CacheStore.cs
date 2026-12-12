@@ -18,6 +18,14 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
             string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray());
     }
 
+    internal void InspectTranslationProtection(GameRecord game, IReadOnlyList<FileEntryRecord> index)
+    {
+        var sideRoot = Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT");
+        _ = Translations.InspectProtection(game, index,
+            new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null, sideRoot,
+            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray());
+    }
+
     public string? RestoreTranslations(GameRecord game, IReadOnlyList<FileEntryRecord> index) =>
         Translations.Restore(game, index, () => SourceMatchesIndex(game, index));
 

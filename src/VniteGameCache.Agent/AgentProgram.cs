@@ -1099,7 +1099,7 @@ public static class AgentProgram
 
     private static async Task<int> CacheLruSuggestCliAsync(string[] args)
     {
-        var factory = OpenFactory(args);
+        var factory = OpenReadOnlyFactory(ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath());
         var maxBytes = long.TryParse(ReadOption(args, "--max-total-cache-bytes"), out var parsedMax) ? parsedMax : (long?)null;
         var minFree = long.TryParse(ReadOption(args, "--minimum-free-space-bytes"), out var parsedFree) ? parsedFree : (long?)null;
         var service = CreateCacheManagementService(factory, ReadMinimumFreeSpace(args));

@@ -325,19 +325,18 @@ internal sealed partial class MainForm
 
     private async Task ReleasePlayerSpaceAsync()
     {
-        if (MessageBox.Show(this, "按当前缓存上限和最低剩余空间释放 SSD 空间？", "释放空间",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         SetPlayerBusy(true);
-        _playerStatus.Text = "正在释放缓存空间…";
         try
         {
+            var settings = VgcSettingsStore.LoadRequired();
+            var options = ReadCleanupOptions(settings);
+            if (!await ShowLruPreviewAsync(options, allowApply: true) || _shell.ExitRequested) return;
+            _playerStatus.Text = "正在释放缓存空间…";
             var result = await Task.Run(() =>
             {
-                var settings = VgcSettingsStore.LoadRequired();
                 var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
                 var management = new CacheManagementService(factory, CreateCacheService(factory), settings.ProtectConfigFiles);
-                return management.ApplyLruCleanup(new CacheCleanupOptions(settings.CacheMaxTotalBytes,
-                    settings.MinimumFreeSpaceBytes ?? CachePathSafety.DefaultMinimumFreeSpaceBytes, AutoApply: true));
+                return management.ApplyLruCleanup(options with { AutoApply = true });
             });
             _playerStatus.Text = result.Status == "not_needed" ? "当前无需释放空间。" :
                 $"已处理 {result.Deleted.Count} 个游戏，实际释放 {result.ActualFreeSpaceIncreaseBytes / 1048576d:N0} MiB" +

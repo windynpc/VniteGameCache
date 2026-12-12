@@ -637,8 +637,7 @@ public sealed class CachingTests
         fixture.Games.Update(fixture.Games.GetById("game-1")! with
         {
             CacheStatus = CacheStatus.Ready,
-            CacheSizeBytes = 12,
-            ContainsPossibleSaveData = true
+            CacheSizeBytes = 12
         });
 
         var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(MaxTotalCacheBytes: 1, MinimumFreeSpaceBytes: 0), maxItems: 1);
@@ -1104,6 +1103,122 @@ public sealed class CachingTests
             Assert.True(File.Exists(Path.Combine(external, "ManualTransFile.json")));
         }
         finally { Directory.Delete(link); }
+    }
+
+    [Fact]
+    public void Lru_keeps_locked_items_out_and_orders_cold_warm_hot()
+    {
+        using var fixture = TestFixture.Create();
+        var now = DateTimeOffset.UtcNow;
+        AddTemperatureGame(fixture, "pinned", now.AddYears(-3), 8L << 30, pinned: true);
+        AddTemperatureGame(fixture, "running", now.AddYears(-3), 8L << 30, status: CacheStatus.Running);
+        AddTemperatureGame(fixture, "protected", now.AddYears(-3), 8L << 30, saveBlocked: true);
+        AddTemperatureGame(fixture, "active", now.AddYears(-3), 8L << 30);
+        new TaskRepository(fixture.Factory).Create(new TaskRecord
+        {
+            GameId = "active", TaskId = "active-task", TaskType = "PrepareCache", State = TaskState.Copying
+        });
+        var changed = AddTemperatureGame(fixture, "translation", now.AddYears(-3), 8L << 30);
+        fixture.Games.Update(changed with { CacheRevision = 0 });
+        File.WriteAllText(Path.Combine(changed.CacheRoot, "ManualTransFile.json"), "local only");
+        AddTemperatureGame(fixture, "hot", now.AddDays(-2), 1);
+        AddTemperatureGame(fixture, "warm", now.AddDays(-14), 32);
+        AddTemperatureGame(fixture, "cold", now.AddDays(-40), 100L << 30);
+        var moreRecent = AddTemperatureGame(fixture, "recently-prepared", now.AddDays(-40), 120L << 30);
+        fixture.Games.Update(moreRecent with { LastCacheRefreshUtc = now.AddDays(-2) });
+
+        var plan = fixture.Management.PlanCleanup(new(1, null));
+        Assert.Equal(new[] { "cold", "warm", "hot", "recently-prepared" }, plan.NewOrder);
+        Assert.Equal(new[] { CacheTemperature.Cold, CacheTemperature.Warm, CacheTemperature.Hot, CacheTemperature.Hot },
+            plan.Candidates.Select(candidate => candidate.Temperature));
+        Assert.Equal(new[] { "active", "pinned", "protected", "running", "translation" }, plan.Locked.Select(item => item.GameId).Order());
+        Assert.All(plan.Locked, item => Assert.Equal(CacheTemperature.Locked, item.Temperature));
+        Assert.Contains(plan.Locked, item => item.GameId == "translation" && item.Reason.StartsWith("translation_protection_blocked:"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Lru_preview_and_apply_prefer_same_temperature_low_cost_and_preview_is_read_only(bool measured)
+    {
+        using var fixture = TestFixture.Create();
+        var now = DateTimeOffset.UtcNow;
+        AddTemperatureGame(fixture, "large-cost", now.AddDays(-50), 40L << 30, measured ? 130000 : null);
+        AddTemperatureGame(fixture, "small-cost", now.AddDays(-40), 2L << 20, measured ? 2000 : null);
+        if (!measured)
+        {
+            // Equal bytes, different file counts also contribute to the estimate.
+            AddTemperatureGame(fixture, "many-files", now.AddDays(-45), 2L << 20);
+            new FileEntryRepository(fixture.Factory).UpsertMany(Enumerable.Range(0, 1400).Select(number => new FileEntryRecord
+            {
+                GameId = "many-files", RelativePath = $"piece-{number}.dat", ModifiedUtc = now, SourceRevision = 1
+            }));
+        }
+        var options = new CacheCleanupOptions(1, null);
+        var readOnly = new SqliteConnectionFactory(new DatabaseOptions(fixture.Factory.DatabasePath, ReadOnly: true));
+        var preview = new CacheManagementService(readOnly, fixture.Cache, translationAssets: new TranslationAssets(Path.Combine(fixture.Root, "translations")));
+        var before = FileFingerprint(fixture.Root);
+        var plan = preview.PlanCleanup(options);
+        Assert.Equal(before, FileFingerprint(fixture.Root));
+        var expected = measured ? new[] { "small-cost", "large-cost" } : new[] { "small-cost", "many-files", "large-cost" };
+        Assert.Equal(expected, plan.NewOrder);
+        Assert.Equal(expected.Reverse(), plan.PreviousOrder);
+        Assert.Equal(1, plan.Candidates[0].NewRank);
+        Assert.Equal(expected.Length, plan.Candidates[0].PreviousRank);
+        Assert.All(plan.Candidates, item => Assert.Equal(measured ? RebuildCostBasis.Measured : RebuildCostBasis.Estimated, item.RebuildCostBasis));
+        Assert.Equal("small-cost", Assert.Single(fixture.Management.ApplyLruCleanup(options, maxItems: 1).Deleted).GameId);
+    }
+
+    [Fact]
+    public void Lru_does_not_offer_a_cache_with_a_live_staging_lease_in_its_parent()
+    {
+        using var fixture = TestFixture.Create();
+        var game = AddTemperatureGame(fixture, "leased", DateTimeOffset.UtcNow.AddYears(-4), 1L << 30);
+        var stage = Path.Combine(Path.GetDirectoryName(game.CacheRoot)!, CacheStaging.ArchivePrefix + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        using var lease = CacheStaging.HoldArchiveLease(stage);
+        var plan = fixture.Management.PlanCleanup(new(1, null));
+        Assert.Empty(plan.Candidates);
+        Assert.Equal("active_stage_lease", Assert.Single(plan.Locked).Reason);
+        Assert.Empty(fixture.Management.ApplyLruCleanup(new(1, null)).Deleted);
+        Assert.True(Directory.Exists(stage));
+    }
+
+    private static string[] FileFingerprint(string path) =>
+        Directory.GetFiles(path, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .Select(file =>
+            {
+                // WAL readers can update SQLite shared-memory read marks without changing durable data.
+                if (file.EndsWith("-shm", StringComparison.Ordinal)) return file;
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return $"{file}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))}";
+            }).ToArray();
+
+    private static GameRecord AddTemperatureGame(TestFixture fixture, string id, DateTimeOffset activity,
+        long indexedBytes, long? measured = null, bool pinned = false, bool saveBlocked = false, CacheStatus status = CacheStatus.Ready)
+    {
+        var source = Directory.CreateDirectory(Path.Combine(fixture.Root, "temperature-source", id)).FullName;
+        var cache = Directory.CreateDirectory(Path.Combine(fixture.Root, "temperature-cache", id)).FullName;
+        File.WriteAllText(Path.Combine(source, "Game.exe"), "fixture");
+        File.WriteAllText(Path.Combine(cache, "Game.exe"), "fixture");
+        var game = new GameRecord
+        {
+            GameId = id, DisplayName = id, SourceRoot = source, CacheRoot = cache, WorkingDirectory = source,
+            ExecutablePath = Path.Combine(source, "Game.exe"), CacheSizeBytes = indexedBytes,
+            CacheStatus = status, SourceRevision = 1, CacheRevision = 1, LastPlayedUtc = activity,
+            IsPinned = pinned, PendingManualSaveBackup = saveBlocked
+        };
+        fixture.Games.Create(game);
+        new FileEntryRepository(fixture.Factory).UpsertMany([new FileEntryRecord
+        {
+            GameId = id, RelativePath = "Game.exe", SizeBytes = indexedBytes, ModifiedUtc = activity,
+            SourceRevision = 1, FileRole = FileRole.Executable
+        }]);
+        if (measured.HasValue)
+            new CacheVerifier().WriteReadyMarker(new CopyPlan(id, source, cache, 1, 1, true, "fixture", 1,
+                indexedBytes, "Game.exe", VerificationPolicy.Fast), measured);
+        return game;
     }
 
     private sealed class TestFixture : IDisposable

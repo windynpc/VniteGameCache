@@ -24,6 +24,14 @@ public static class CacheStaging
 
     private static string LeasePath(string stage) => stage + ".lease";
 
+    internal static bool HasSiblingLease(string cacheRoot)
+    {
+        var parent = Path.GetDirectoryName(cacheRoot);
+        return parent is not null && Directory.Exists(parent) &&
+            Directory.EnumerateFiles(parent, ".vgc-*.lease", SearchOption.TopDirectoryOnly)
+                .Any(path => IsStageName(Path.GetFileNameWithoutExtension(path)));
+    }
+
     public static bool IsUnlinkedDirectory(string path)
     {
         if (!Directory.Exists(path)) return false;

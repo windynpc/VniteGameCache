@@ -20,9 +20,31 @@ public sealed class TranslationAssets(string root)
     public void Protect(GameRecord game, IReadOnlyList<FileEntryRecord> index, bool archiveSource = false,
         string? sideRoot = null, IReadOnlyList<string>? sourceRoots = null)
     {
+        var changed = InspectProtection(game, index, archiveSource, sideRoot: null, sourceRoots);
+        if (changed.Count == 0) return;
+        var version = Fingerprint(game, index);
+        var manifest = new TranslationAssetManifest(game.GameId, version, game.SourceRevision, DateTimeOffset.UtcNow, changed);
+        var gameRoot = GameRoot(root, game.GameId);
+        var existing = ReadLatest(gameRoot);
+        var destination = existing is not null && existing.Value.Manifest.SourceFingerprint == version &&
+            existing.Value.Manifest.Assets.SequenceEqual(changed) && Verified(existing.Value.Path, changed)
+            ? existing.Value.Path : Publish(game.CacheRoot, gameRoot, manifest);
+        if (!string.IsNullOrWhiteSpace(sideRoot))
+        {
+            var targetGameRoot = ValidateSideRoot(game, sideRoot, sourceRoots);
+            if (ReadLatest(targetGameRoot) is not { } remote ||
+                remote.Manifest.SourceFingerprint != version || !remote.Manifest.Assets.SequenceEqual(changed) ||
+                !Verified(remote.Path, changed))
+                Publish(Path.Combine(destination, "files"), targetGameRoot, manifest);
+        }
+    }
+
+    internal IReadOnlyList<TranslationAsset> InspectProtection(GameRecord game, IReadOnlyList<FileEntryRecord> index,
+        bool archiveSource, string? sideRoot, IReadOnlyList<string>? sourceRoots)
+    {
         var candidates = CandidatePaths(game).Where(relative => SafePath(game.CacheRoot, relative) is { } path &&
             File.Exists(path)).ToArray();
-        if (candidates.Length == 0) return;
+        if (candidates.Length == 0) return [];
         if (archiveSource || !Directory.Exists(game.SourceRoot))
             throw new IOException("translation_source_baseline_unavailable");
 
@@ -35,30 +57,26 @@ public sealed class TranslationAssets(string root)
             if (File.Exists(source) && Hash(source) == hash) continue;
             changed.Add(new TranslationAsset(relative, hash, new FileInfo(cached).Length));
         }
-        if (changed.Count == 0) return;
+        if (changed.Count == 0) return [];
         if (index.Count == 0 || game.CacheRevision != game.SourceRevision)
             throw new IOException("translation_source_version_unavailable");
 
-        var version = Fingerprint(game, index);
-        var manifest = new TranslationAssetManifest(game.GameId, version, game.SourceRevision, DateTimeOffset.UtcNow, changed);
         var gameRoot = GameRoot(root, game.GameId);
         EnsureOutside(gameRoot, [game.CacheRoot, game.SourceRoot, .. sourceRoots ?? []]);
-        var existing = ReadLatest(gameRoot);
-        var destination = existing is not null && existing.Value.Manifest.SourceFingerprint == version &&
-            existing.Value.Manifest.Assets.SequenceEqual(changed) && Verified(existing.Value.Path, changed)
-            ? existing.Value.Path : Publish(game.CacheRoot, gameRoot, manifest);
+        _ = ReadLatest(gameRoot);
         if (!string.IsNullOrWhiteSpace(sideRoot))
         {
-            EnsureOutside(sideRoot, [game.CacheRoot, game.SourceRoot, root, .. sourceRoots ?? []]);
-            var marker = SafePath(sideRoot, ".vgc-translation-backup-root");
-            if (marker is null || !File.Exists(marker))
-                throw new IOException("translation_side_root_not_provisioned");
-            var targetGameRoot = GameRoot(Path.Combine(sideRoot, "vgc-translation-assets"), game.GameId);
-            if (ReadLatest(targetGameRoot) is not { } remote ||
-                remote.Manifest.SourceFingerprint != version || !remote.Manifest.Assets.SequenceEqual(changed) ||
-                !Verified(remote.Path, changed))
-                Publish(Path.Combine(destination, "files"), targetGameRoot, manifest);
+            _ = ReadLatest(ValidateSideRoot(game, sideRoot, sourceRoots));
         }
+        return changed;
+    }
+
+    private string ValidateSideRoot(GameRecord game, string sideRoot, IReadOnlyList<string>? sourceRoots)
+    {
+        EnsureOutside(sideRoot, [game.CacheRoot, game.SourceRoot, root, .. sourceRoots ?? []]);
+        var marker = SafePath(sideRoot, ".vgc-translation-backup-root");
+        if (marker is null || !File.Exists(marker)) throw new IOException("translation_side_root_not_provisioned");
+        return GameRoot(Path.Combine(sideRoot, "vgc-translation-assets"), game.GameId);
     }
 
     public string? Restore(GameRecord game, IReadOnlyList<FileEntryRecord> index, Func<bool>? sourceMatchesIndex = null)

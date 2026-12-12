@@ -48,7 +48,7 @@ public sealed class CacheVerifier
         }
     }
 
-    public void WriteReadyMarker(CopyPlan plan)
+    public void WriteReadyMarker(CopyPlan plan, long? fullPrepareDurationMs = null)
     {
         Directory.CreateDirectory(plan.CacheRoot);
         var marker = new CacheReadyMarker
@@ -56,7 +56,8 @@ public sealed class CacheVerifier
             GameId = plan.GameId,
             SourceRevision = plan.SourceRevision,
             ExecutableRelativePath = plan.ExecutableRelativePath,
-            WrittenUtc = DateTimeOffset.UtcNow
+            WrittenUtc = DateTimeOffset.UtcNow,
+            FullPrepareDurationMs = fullPrepareDurationMs
         };
         var markerPath = Path.Combine(plan.CacheRoot, ReadyMarkerFileName);
         var tempPath = $"{markerPath}.{Environment.ProcessId}.tmp";
@@ -89,6 +90,21 @@ public sealed class CacheVerifier
 
     private static string NormalizeRelativePath(string value) => value.Replace('\\', '/').TrimStart('/');
 
+    internal static long? ReadFullPrepareDuration(GameRecord game)
+    {
+        var path = Path.Combine(game.CacheRoot, ReadyMarkerFileName);
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > 4096 || (info.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+            var marker = JsonSerializer.Deserialize<CacheReadyMarker>(File.ReadAllText(path), JsonOptions);
+            return marker?.GameId == game.GameId && marker.SourceRevision == game.SourceRevision &&
+                marker.SourceRevision == game.CacheRevision && marker.FullPrepareDurationMs is > 0 and <= 86400000
+                ? marker.FullPrepareDurationMs : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true
@@ -107,5 +123,9 @@ public sealed class CacheVerifier
 
         [JsonPropertyName("written_utc")]
         public DateTimeOffset WrittenUtc { get; init; }
+
+        [JsonPropertyName("full_prepare_duration_ms")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public long? FullPrepareDurationMs { get; init; }
     }
 }

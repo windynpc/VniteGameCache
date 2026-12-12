@@ -1217,74 +1217,6 @@ internal sealed partial class MainForm : Form
         _ => string.IsNullOrWhiteSpace(reason) ? "未知原因" : reason
     };
 
-    private static List<string> BuildCleanupSuggestions(IReadOnlyCollection<GameRecord> games)
-    {
-        var now = DateTimeOffset.Now;
-        var readyGames = games
-            .Where(game => game.CacheStatus == CacheStatus.Ready)
-            .Where(game => game.CacheSizeBytes > 0 || Directory.Exists(game.CacheRoot))
-            .ToList();
-        var deletable = readyGames
-            .Where(game => CleanupBlockReason(game) is null)
-            .OrderBy(game => game.LastPlayedUtc ?? DateTimeOffset.MinValue)
-            .ThenByDescending(game => game.CacheSizeBytes)
-            .ToList();
-        var blocked = readyGames
-            .Select(game => new { Game = game, Reason = CleanupBlockReason(game) })
-            .Where(item => item.Reason is not null)
-            .OrderBy(item => item.Game.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-            .ToList();
-
-        var lines = new List<string>
-        {
-            $"VGC 缓存清理建议 - {now:yyyy-MM-dd HH:mm:ss}",
-            "",
-            $"当前 Ready 缓存：{readyGames.Count} 个，合计 {ToMb(readyGames.Sum(game => Math.Max(0, game.CacheSizeBytes))):N0} MB",
-            $"建议可清理：{deletable.Count} 个，合计 {ToMb(deletable.Sum(game => Math.Max(0, game.CacheSizeBytes))):N0} MB",
-            $"保护不清理：{blocked.Count} 个",
-            "",
-            "可清理候选（按最久未玩优先）："
-        };
-
-        if (deletable.Count == 0)
-        {
-            lines.Add("- 暂无安全可清理缓存。");
-        }
-        else
-        {
-            lines.AddRange(deletable.Select(game =>
-                $"- {game.DisplayName} | {ToMb(game.CacheSizeBytes):N0} MB | 最后游玩 {game.LastPlayedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "未知"} | {game.CacheRoot}"));
-        }
-
-        lines.Add("");
-        lines.Add("保护不清理：");
-        if (blocked.Count == 0)
-        {
-            lines.Add("- 无");
-        }
-        else
-        {
-            lines.AddRange(blocked.Select(item =>
-                $"- {item.Game.DisplayName} | {ToMb(item.Game.CacheSizeBytes):N0} MB | {item.Reason} | {item.Game.CacheRoot}"));
-        }
-
-        lines.Add("");
-        lines.Add("说明：此报告只展示建议，不会删除文件。自动清理应继续使用同一套保护规则，并默认进入 Quarantine。");
-        return lines;
-    }
-
-    private static string? CleanupBlockReason(GameRecord game)
-    {
-        if (game.IsPinned) return "已固定 pinned";
-        if (game.CacheStatus is CacheStatus.Running or CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying ||
-            RuntimeGameLock.IsHeld(game.GameId)) return "正在运行或缓存任务中";
-        if (game.ContainsPossibleSaveData) return "检测到可能存档/用户数据";
-        if (game.PendingManualSaveBackup) return "存在待手动备份存档标记";
-        if (string.IsNullOrWhiteSpace(game.CacheRoot)) return "缺少缓存目录";
-        if (!Directory.Exists(game.CacheRoot)) return "缓存目录不存在";
-        return null;
-    }
-
     private void OpenSelectedCacheRoot()
     {
         if (GetSelectedRow() is not { } row || string.IsNullOrWhiteSpace(row.CacheRoot))
@@ -3701,19 +3633,6 @@ internal sealed partial class MainForm : Form
         lines.Add("复制进度：");
         lines.Add(ReadLatestCopyProgress());
         return lines;
-    }
-
-    private void ShowCleanupSuggestions()
-    {
-        var databaseOptions = new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath());
-        var factory = new SqliteConnectionFactory(databaseOptions);
-        new MigrationRunner(factory).Initialize();
-        var games = new GameRepository(factory).List();
-        var suggestions = BuildCleanupSuggestions(games);
-        var reportPath = Path.Combine(_diagnosticsRoot, "cache-cleanup-suggestions.txt");
-        Directory.CreateDirectory(_diagnosticsRoot);
-        File.WriteAllLines(reportPath, suggestions);
-        Process.Start(new ProcessStartInfo { FileName = reportPath, UseShellExecute = true });
     }
 
     private void ClearSelectedCache()

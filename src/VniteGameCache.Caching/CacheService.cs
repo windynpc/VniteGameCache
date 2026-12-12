@@ -12,6 +12,7 @@ public sealed class CacheService(
 {
     public async Task<CacheResult> PrepareCacheAsync(CacheRequest request, CancellationToken cancellationToken = default)
     {
+        var preparation = System.Diagnostics.Stopwatch.StartNew();
         var taskId = $"prepare-cache-{request.RequestId:N}";
         GameRecord? game = null;
         CopyPlan? plan = null;
@@ -46,6 +47,7 @@ public sealed class CacheService(
                 return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory);
             }
 
+            var emptyBeforePreparation = !Directory.Exists(plan.CacheRoot) || !Directory.EnumerateFileSystemEntries(plan.CacheRoot).Any();
             store.ProtectTranslations(game, files);
             var restoredFromQuarantine = request.RestoreQuarantine && store.CanReuseTranslationQuarantine(game, files) &&
                 store.TryRestoreLatestQuarantine(game, plan);
@@ -167,8 +169,9 @@ public sealed class CacheService(
                 robocopy.ExitCode,
                 UpdatedUtc: DateTimeOffset.UtcNow));
             verifier.VerifyFast(plan, files);
-            verifier.WriteReadyMarker(plan);
             var completedTranslationNotice = store.RestoreTranslations(game, files);
+            verifier.WriteReadyMarker(plan, emptyBeforePreparation && !restoredFromQuarantine
+                ? Math.Max(1, preparation.ElapsedMilliseconds) : null);
             store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
             WriteProgressSnapshot(command, new CacheProgress(
                 "Completed",
