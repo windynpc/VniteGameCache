@@ -64,8 +64,10 @@ public static class EngineFingerprint
         var ranked = candidates.OrderByDescending(candidate => candidate.Confidence).ThenBy(candidate => candidate.Engine, StringComparer.Ordinal).ToArray();
         var primary = ranked.Length > 0 && (ranked.Length == 1 || ranked[0].Confidence > ranked[1].Confidence)
             ? ranked[0] : null;
+        var hasLooseSystemData = paths.Contains("data/System.json", StringComparer.OrdinalIgnoreCase)
+            || paths.Contains("www/data/System.json", StringComparer.OrdinalIgnoreCase);
         return new EngineFingerprintResult(primary?.Engine ?? "Unknown", primary?.Confidence ?? EngineConfidence.None, ranked,
-            new EngineReferenceFlags(ranked.Any(candidate => candidate.Engine is "RPG Maker MV" or "RPG Maker MZ"),
+            new EngineReferenceFlags(hasLooseSystemData && ranked.Any(candidate => candidate.Engine is "RPG Maker MV" or "RPG Maker MZ"),
                 ranked.Any(candidate => candidate.Engine == "Ren'Py")));
     }
 

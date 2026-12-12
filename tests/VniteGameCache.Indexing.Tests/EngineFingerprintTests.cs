@@ -25,6 +25,17 @@ public sealed class EngineFingerprintTests
     }
 
     [Fact]
+    public void Zscripter_requires_loose_system_data_even_when_mz_is_identified()
+    {
+        var packed = EngineFingerprint.Detect(["Game.exe", "index.html", "js/rmmz_core.js", "backup/data/System.json"]);
+        Assert.Equal("RPG Maker MZ", packed.PrimaryEngine);
+        Assert.False(packed.ReferenceFlags.RpgMakerMvOrMzCandidate);
+
+        var loose = EngineFingerprint.Detect(["js/rmmz_core.js", @"Data\SYSTEM.json"]);
+        Assert.True(loose.ReferenceFlags.RpgMakerMvOrMzCandidate);
+    }
+
+    [Fact]
     public void Generic_or_unsafe_paths_do_not_identify_an_engine()
     {
         var result = EngineFingerprint.Detect(["Game.exe", "www/index.html", "save/file.dat", "../UnityPlayer.dll"]);
@@ -36,7 +47,7 @@ public sealed class EngineFingerprintTests
     [Fact]
     public void Equally_strong_markers_keep_candidates_without_guessing_a_primary()
     {
-        var result = EngineFingerprint.Detect(["www/js/rpg_core.js", "renpy/bootstrap.py", "game/script.rpy"]);
+        var result = EngineFingerprint.Detect(["www/js/rpg_core.js", "www/data/System.json", "renpy/bootstrap.py", "game/script.rpy"]);
         Assert.Equal("Unknown", result.PrimaryEngine);
         Assert.Equal(2, result.Candidates.Count);
         Assert.All(result.Candidates, candidate => Assert.Equal(EngineConfidence.High, candidate.Confidence));
