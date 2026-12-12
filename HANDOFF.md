@@ -387,3 +387,9 @@ Legacy、独立副本和薄壳可按单条目切换，保留首次快照。共�
 - 双开单停仅目标进程树退出，另一局的薄壳、Wrapper 和游戏 PID 不变。A（7e4379b3）在线时切 B（260acd43），新局 Wrapper 与 Agent 均取 B，三份薄壳哈希和修改时间不变。停止返回立即重启，五秒后新进程树与另一局均为 Running。
 - Robocopy 中断后 NotCached，重试可运行。切换合成夹具到归档源，7-Zip 解压中断后薄壳、Wrapper、Agent、7-Zip 均退出，未卡 Running。新鲜暂存保留，将该隔离目录及内容时间模拟为七小时前，清理命令回收 1 目录、2994 文件、12263424 字节，错误为零。重试后进入 Running，停止后三条均为 Ready。
 - Legacy → v2 → v1 → v2 → Legacy，逐次回读监控配置，首次 original_shortcut、local_doc 一致，最终快捷方式恢复共享 Wrapper 和 process 监控。沙盒进程已退出。未部署、合并、推送或操作生产库与 NAS。原生入口重建另列后续，Phase 4 待复核。
+
+## V2 Phase 4 · Playnite 适配器
+
+PlayniteSDK 6.18.0 与 net462 参考程序集通过 .NET 8 SDK 编译。适配器为正式 ZIP 的可选组件，构建可用 SkipPlaynite 省略。安装脚本要求显式指定扩展目录，核对 SHA-256 后暂存安装。绑定按 Playnite 实例与游戏 ID 索引。共享 Wrapper 使用相同内部游戏 ID 和运行锁。游戏动作通过共享 Agent 查询本次 PID 对应的会话，转发标题和可读取的封面。SDK 的 PlayController 提供启动及退出回调，自定义停止动作通过游戏菜单发送会话级信号。
+
+全量 .NET 215 项、插件构建与 6 套测试通过。ZIP 74 项、隔离安装 Vnite 插件 39 项通过校验。ZIP SHA-256 为 7168FBC923F6EDB4B7CF7F8D072FBA366439F0BE6CCD4228DD5D6BBDE8D8BFA1。隔离协议测试覆盖 Vnite/Playnite 双绑定共享缓存身份、切换模式、旧会话拒绝与解绑后独立身份。正式包进程测试覆盖自然退出、并发独立启动拦截、旧令牌拒绝、精准停止、解绑后独立启停与最终 Ready。真实 Playnite 宿主激活、菜单操作和宿主计时留待实机验收。Phase 5 待复核。

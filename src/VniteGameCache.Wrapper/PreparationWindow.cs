@@ -24,7 +24,22 @@ internal sealed record PreparationArtwork(string Title, byte[]? Cover)
             UnauthorizedAccessException or VgcSettingsException) { }
 
         var source = provider ?? new FileCoverSource(coverRoot);
-        return new PreparationArtwork(title, source.Read(coverId) ?? (coverId != request.GameId ? source.Read(request.GameId) : null));
+        var frontendTitle = Environment.GetEnvironmentVariable("VGC_FRONTEND_TITLE");
+        var frontendCover = Environment.GetEnvironmentVariable("VGC_FRONTEND_COVER");
+        byte[]? cover = null;
+        if (Path.IsPathFullyQualified(frontendCover ?? ""))
+        {
+            try
+            {
+                var info = new FileInfo(frontendCover!);
+                if (info.Exists && info.Length is > 0 and <= 262144 &&
+                    (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                    cover = File.ReadAllBytes(info.FullName);
+            }
+            catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException) { }
+        }
+        if (!string.IsNullOrWhiteSpace(frontendTitle)) title = frontendTitle;
+        return new PreparationArtwork(title, cover ?? source.Read(coverId) ?? (coverId != request.GameId ? source.Read(request.GameId) : null));
     }
 }
 

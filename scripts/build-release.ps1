@@ -2,7 +2,8 @@
     [string]$Version = '0.2.10-beta.1',
     [string]$Configuration = 'Release',
     [string]$DotNetPath = 'dotnet',
-    [string]$NpmPath = 'npm.cmd'
+    [string]$NpmPath = 'npm.cmd',
+    [switch]$SkipPlaynite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -166,6 +167,17 @@ try {
     Copy-Item -LiteralPath 'packaging\README.zh-CN.md' -Destination $packageRoot
     Copy-Item -LiteralPath 'LICENSE' -Destination $packageRoot
     Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.md' -Destination $packageRoot
+
+    if (!$SkipPlaynite) {
+        $playniteRoot = Join-Path $packageRoot 'playnite'
+        New-Item -ItemType Directory -Path $playniteRoot | Out-Null
+        $playniteProject = 'src/VniteGameCache.Playnite'
+        $playniteBuild = Join-Path $artifactRoot 'playnite-build'
+        Invoke-DotNet @('build', $playniteProject, '-c', $Configuration, '-o', $playniteBuild)
+        Copy-Item -LiteralPath (Join-Path $playniteBuild 'VniteGameCache.Playnite.dll') -Destination $playniteRoot
+        Copy-Item -LiteralPath (Join-Path $playniteProject 'extension.yaml') -Destination $playniteRoot
+        Copy-Item -LiteralPath 'scripts/install-playnite-plugin.ps1' -Destination $scriptRoot
+    }
 
     $checksumFile = Join-Path $packageRoot 'SHA256SUMS.txt'
     $checksumLines = Get-ChildItem -LiteralPath $packageRoot -Recurse -File |
