@@ -1,0 +1,255 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Caching;
+
+public sealed record TranslationAsset(string RelativePath, string Sha256, long SizeBytes);
+public sealed record TranslationAssetManifest(string GameId, string SourceFingerprint, long SourceRevision, DateTimeOffset ArchivedUtc,
+    IReadOnlyList<TranslationAsset> Assets);
+
+public sealed class TranslationAssets(string root)
+{
+    private static readonly string[] Names = ["ManualTransFile.json", "TrsData.bin", "MTool挂载翻译.txt"];
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
+    public static TranslationAssets Default() => new(Path.Combine(
+        Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "translation-assets"));
+
+    public void Protect(GameRecord game, IReadOnlyList<FileEntryRecord> index, bool archiveSource = false,
+        string? sideRoot = null, IReadOnlyList<string>? sourceRoots = null)
+    {
+        var candidates = CandidatePaths(game).Where(relative => SafePath(game.CacheRoot, relative) is { } path &&
+            File.Exists(path)).ToArray();
+        if (candidates.Length == 0) return;
+        if (archiveSource || !Directory.Exists(game.SourceRoot))
+            throw new IOException("translation_source_baseline_unavailable");
+
+        var changed = new List<TranslationAsset>();
+        foreach (var relative in candidates)
+        {
+            var source = SafePath(game.SourceRoot, relative) ?? throw new IOException("translation_source_link");
+            var cached = SafePath(game.CacheRoot, relative) ?? throw new IOException("translation_cache_changed");
+            var hash = Hash(cached);
+            if (File.Exists(source) && Hash(source) == hash) continue;
+            changed.Add(new TranslationAsset(relative, hash, new FileInfo(cached).Length));
+        }
+        if (changed.Count == 0) return;
+        if (index.Count == 0 || game.CacheRevision != game.SourceRevision)
+            throw new IOException("translation_source_version_unavailable");
+
+        var version = Fingerprint(game, index);
+        var manifest = new TranslationAssetManifest(game.GameId, version, game.SourceRevision, DateTimeOffset.UtcNow, changed);
+        var gameRoot = GameRoot(root, game.GameId);
+        EnsureOutside(gameRoot, [game.CacheRoot, game.SourceRoot, .. sourceRoots ?? []]);
+        var existing = ReadLatest(gameRoot);
+        var destination = existing is not null && existing.Value.Manifest.SourceFingerprint == version &&
+            existing.Value.Manifest.Assets.SequenceEqual(changed) && Verified(existing.Value.Path, changed)
+            ? existing.Value.Path : Publish(game.CacheRoot, gameRoot, manifest);
+        if (!string.IsNullOrWhiteSpace(sideRoot))
+        {
+            EnsureOutside(sideRoot, [game.CacheRoot, game.SourceRoot, root, .. sourceRoots ?? []]);
+            var marker = SafePath(sideRoot, ".vgc-translation-backup-root");
+            if (marker is null || !File.Exists(marker))
+                throw new IOException("translation_side_root_not_provisioned");
+            var targetGameRoot = GameRoot(Path.Combine(sideRoot, "vgc-translation-assets"), game.GameId);
+            if (ReadLatest(targetGameRoot) is not { } remote ||
+                remote.Manifest.SourceFingerprint != version || !remote.Manifest.Assets.SequenceEqual(changed) ||
+                !Verified(remote.Path, changed))
+                Publish(Path.Combine(destination, "files"), targetGameRoot, manifest);
+        }
+    }
+
+    public string? Restore(GameRecord game, IReadOnlyList<FileEntryRecord> index, Func<bool>? sourceMatchesIndex = null)
+    {
+        try
+        {
+            var archive = ReadLatest(GameRoot(root, game.GameId));
+            if (archive is null) return null;
+            var (directory, manifest) = archive.Value;
+            if (manifest.GameId != game.GameId || index.Count == 0 ||
+                manifest.SourceFingerprint != Fingerprint(game, index))
+                return "译文资产版本冲突，已保留归档";
+            if (sourceMatchesIndex?.Invoke() == false)
+                return "译文资产来源版本未通过复核，已保留归档";
+            if (!Verified(directory, manifest.Assets))
+                return "译文资产校验失败，已保留归档";
+
+            var missing = new List<(TranslationAsset Asset, string Target)>();
+            foreach (var asset in manifest.Assets)
+            {
+                var target = SafePath(game.CacheRoot, asset.RelativePath);
+                if (target is null || Directory.Exists(target) || (File.Exists(target) && Hash(target) != asset.Sha256))
+                    return "译文资产目标冲突，已保留归档";
+                if (!File.Exists(target)) missing.Add((asset, target));
+            }
+            foreach (var (asset, target) in missing)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                var stage = target + "." + Guid.NewGuid().ToString("N") + ".vgc-translation-tmp";
+                try
+                {
+                    CopyVerified(Path.Combine(directory, "files", asset.RelativePath), stage, asset);
+                    File.Move(stage, target, overwrite: false);
+                }
+                finally { File.Delete(stage); }
+            }
+            return missing.Count == 0 ? null : $"已恢复译文资产 {missing.Count} 项";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return "译文资产还原未完成，已保留归档";
+        }
+    }
+
+    public bool CanReuseQuarantine(GameRecord game, IReadOnlyList<FileEntryRecord> index, Func<bool> sourceMatchesIndex)
+    {
+        try
+        {
+            var archive = ReadLatest(GameRoot(root, game.GameId));
+            return archive is null || (archive.Value.Manifest.SourceFingerprint == Fingerprint(game, index) && sourceMatchesIndex());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal static HashSet<string> ManagedPaths(GameRecord game) =>
+        CandidatePaths(game).Select(relative => SafePath(game.CacheRoot, relative)).OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> CandidatePaths(GameRecord game)
+    {
+        var working = Path.IsPathFullyQualified(game.WorkingDirectory)
+            ? Path.GetRelativePath(game.SourceRoot, game.WorkingDirectory) : ".";
+        foreach (var name in Names)
+        {
+            yield return name;
+            if (working != "." && SafeRelative(working)) yield return Path.Combine(working, name);
+        }
+    }
+
+    private static string Fingerprint(GameRecord game, IReadOnlyList<FileEntryRecord> index)
+    {
+        var records = index.OrderBy(file => file.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Select(file => new { file.RelativePath, file.SizeBytes, file.ModifiedUtc, file.FullHash, file.QuickHash });
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+            { game.SourceRoot, files = records })));
+    }
+
+    private static string GameRoot(string store, string gameId) =>
+        Path.Combine(store, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(gameId))));
+
+    private static (string Path, TranslationAssetManifest Manifest)? ReadLatest(string gameRoot)
+    {
+        if (!Directory.Exists(gameRoot)) return null;
+        if (SafePath(gameRoot, "probe") is null) throw new IOException("translation_archive_link");
+        var latest = Directory.EnumerateDirectories(gameRoot, "bundle-*")
+            .OrderDescending(StringComparer.Ordinal).FirstOrDefault();
+        if (latest is null) return null;
+        var manifestPath = SafePath(latest, "assets.json") ?? throw new IOException("translation_manifest_link");
+        var manifest = JsonSerializer.Deserialize<TranslationAssetManifest>(File.ReadAllText(manifestPath), Json)
+            ?? throw new IOException("translation_manifest_invalid");
+        return (latest, manifest);
+    }
+
+    private static string Publish(string sourceRoot, string gameRoot, TranslationAssetManifest manifest)
+    {
+        if (SafePath(gameRoot, "probe") is null) throw new IOException("translation_archive_link");
+        Directory.CreateDirectory(gameRoot);
+        var token = Guid.NewGuid().ToString("N");
+        var stage = Path.Combine(gameRoot, ".stage-" + token);
+        Directory.CreateDirectory(stage);
+        try
+        {
+            foreach (var asset in manifest.Assets)
+            {
+                var source = SafePath(sourceRoot, asset.RelativePath) ?? throw new IOException("translation_copy_link");
+                var target = Path.Combine(stage, "files", asset.RelativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                CopyVerified(source, target, asset);
+            }
+            File.WriteAllText(Path.Combine(stage, "assets.json"), JsonSerializer.Serialize(manifest, Json));
+            var final = Path.Combine(gameRoot, $"bundle-{DateTime.UtcNow.Ticks:D19}-{token}");
+            Directory.Move(stage, final);
+            return final;
+        }
+        finally { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
+    }
+
+    private static void CopyVerified(string source, string target, TranslationAsset asset)
+    {
+        using (var input = File.OpenRead(source))
+        using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            input.CopyTo(output);
+            output.Flush(flushToDisk: true);
+        }
+        if (new FileInfo(target).Length != asset.SizeBytes || Hash(target) != asset.Sha256)
+            throw new IOException("translation_copy_verification_failed");
+    }
+
+    private static bool Verified(string directory, IReadOnlyList<TranslationAsset> assets) =>
+        assets.Count > 0 && assets.All(asset => SafeRelative(asset.RelativePath) &&
+            Names.Contains(Path.GetFileName(asset.RelativePath), StringComparer.OrdinalIgnoreCase) &&
+            SafePath(directory, Path.Combine("files", asset.RelativePath)) is { } file &&
+            File.Exists(file) && new FileInfo(file).Length == asset.SizeBytes && Hash(file) == asset.Sha256);
+
+    private static bool SafeRelative(string path) => !Path.IsPathRooted(path) && path.IndexOfAny([':', '<', '>', '"', '|', '?', '*', '\0']) < 0 &&
+        path.Replace('\\', '/').Split('/').All(part => part.Length > 0 && part is not "." and not ".." &&
+            !part.EndsWith('.') && !part.EndsWith(' '));
+
+    private static string? SafePath(string rootPath, string relative)
+    {
+        if (!Path.IsPathFullyQualified(rootPath) || !SafeRelative(relative)) return null;
+        var candidate = Path.GetFullPath(relative, rootPath);
+        for (var current = candidate; current is not null; current = Path.GetDirectoryName(current))
+        {
+            try { if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return null; }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { }
+        }
+        return candidate;
+    }
+
+    private static void EnsureOutside(string path, IEnumerable<string> protectedRoots)
+    {
+        if (!Path.IsPathFullyQualified(path) || SafePath(path, "probe") is null)
+            throw new IOException("translation_backup_path_unsafe");
+        var full = UniversalPath(path);
+        foreach (var forbidden in protectedRoots.Where(value => !string.IsNullOrWhiteSpace(value)))
+        {
+            var other = UniversalPath(forbidden);
+            if (Contains(full, other) || Contains(other, full))
+                throw new IOException("translation_backup_overlaps_game");
+        }
+    }
+
+    private static bool Contains(string directory, string path) =>
+        path.Equals(directory, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static string UniversalPath(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (!OperatingSystem.IsWindows() || full.StartsWith(@"\\", StringComparison.Ordinal)) return full;
+        var drive = Path.GetPathRoot(full)!;
+        if (new DriveInfo(drive).DriveType != DriveType.Network) return full;
+        var buffer = new StringBuilder(2048);
+        var size = buffer.Capacity;
+        if (WNetGetConnection(drive[..2], buffer, ref size) != 0)
+            throw new IOException("translation_network_root_unknown");
+        return Path.TrimEndingDirectorySeparator(buffer.ToString()) + full[2..];
+    }
+
+    [System.Runtime.InteropServices.DllImport("mpr.dll", EntryPoint = "WNetGetConnectionW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int WNetGetConnection(string drive, StringBuilder path, ref int length);
+
+    private static string Hash(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+}

@@ -165,7 +165,11 @@ public static class ArchiveCachePreparer
             var marker = new ReadyMarker(archivePath, archiveInfo.Length, archiveInfo.LastWriteTimeUtc,
                 source.ExecutableRelativePath, prepareWatch.ElapsedMilliseconds);
             await File.WriteAllTextAsync(Path.Combine(stage, ReadyFileName), JsonSerializer.Serialize(marker), cancellationToken);
-            if (Directory.Exists(cacheRoot)) Directory.Delete(cacheRoot);
+            if (Directory.Exists(cacheRoot))
+            {
+                TranslationAssets.Default().Protect(game, [], archiveSource: true);
+                Directory.Delete(cacheRoot);
+            }
             Directory.Move(stage, cacheRoot);
             return new CacheResult(CacheResultStatus.Success, game.GameId, false, null, null,
                 null, null, executable, Path.GetDirectoryName(executable));

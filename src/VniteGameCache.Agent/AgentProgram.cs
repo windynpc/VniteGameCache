@@ -295,6 +295,7 @@ public static class AgentProgram
                     GameId = request.GameId,
                     Ready = true,
                     Message = cacheResult.Status.ToString(),
+                    TranslationNotice = cacheResult.TranslationNotice,
                     LaunchExecutablePath = cacheResult.LaunchExecutablePath,
                     LaunchWorkingDirectory = cacheResult.LaunchWorkingDirectory
                 };

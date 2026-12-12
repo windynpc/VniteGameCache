@@ -6,6 +6,7 @@ namespace VniteGameCache.Wrapper;
 internal sealed class LaunchFeedback
 {
     public string? Preparation { get; set; }
+    public string? TranslationNotice { get; set; }
     public VgcLaunchMode? PreferredMode { get; set; }
     public ResolvedLaunchPlan? Plan { get; set; }
     public LaunchRecipe? Recipe { get; set; }
@@ -37,6 +38,7 @@ internal sealed class LaunchFeedback
             : AlreadyRunning ? "游戏已在运行，已忽略重复启动"
             : result.Success ? cache + route + " → 游戏已退出"
             : cache + (Downgraded ? route + " → " : "") + "启动失败";
+        if (TranslationNotice is not null) line += " → " + TranslationNotice;
         var failure = result?.ExitCode == (int)WrapperExitCode.Cancelled ? null : result?.Error?.Message;
         var diagnostic = string.Join("；", new[] { Downgraded ? Plan?.Message : null, failure }
             .OfType<string>().Select(value => string.Join(" ", value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))));

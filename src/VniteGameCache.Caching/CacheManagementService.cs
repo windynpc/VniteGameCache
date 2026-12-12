@@ -89,7 +89,10 @@ public sealed record CacheClearResult(
     bool Cleared,
     bool BlockedByPossibleSaveData,
     IReadOnlyList<string> DetectedUserDataPaths,
-    QuarantineEntryRecord? QuarantineEntry);
+    QuarantineEntryRecord? QuarantineEntry)
+{
+    public string? TranslationNotice { get; init; }
+}
 
 public sealed record QuarantineRestoreResult(string Status, string QuarantineId, string RestoredPath);
 
@@ -98,7 +101,8 @@ public sealed class CacheManagementService(
     CacheService cacheService,
     bool protectConfigFiles = false,
     Func<string, long>? availableFreeSpaceProvider = null,
-    Action<string>? deleteDirectory = null)
+    Action<string>? deleteDirectory = null,
+    TranslationAssets? translationAssets = null)
 {
     private readonly Func<string, long> availableFreeSpaceProvider = availableFreeSpaceProvider ?? ReadAvailableFreeSpace;
     private readonly Action<string> deleteDirectory = deleteDirectory ?? (path => Directory.Delete(path, recursive: true));
@@ -210,14 +214,16 @@ public sealed class CacheManagementService(
 
             try
             {
+                new CacheStore(factory, translationAssets).ProtectTranslations(game);
                 var cacheStats = DirectoryStats(game.CacheRoot);
-                var protectedPaths = DetectProtectedUserData(game);
-                var protectedRoot = protectedPaths.Count == 0
+                var translationPaths = TranslationAssets.ManagedPaths(game);
+                var protectedPaths = DetectProtectedUserData(game).Where(path => !translationPaths.Contains(path)).ToArray();
+                var protectedRoot = protectedPaths.Length == 0
                     ? null
                     : Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine", $"{game.GameId}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-userdata");
                 var protectedStats = protectedRoot is null
                     ? (FileCount: 0L, TotalBytes: 0L)
-                    : CopyProtectedUserData(game.CacheRoot, protectedRoot, protectedPaths);
+                    : CopyProtectedUserData(game.CacheRoot, protectedRoot, protectedPaths, translationPaths);
 
                 EnsureSafeManagedDirectoryTarget(game.CacheRoot, "cache_root");
                 deleteDirectory(game.CacheRoot);
@@ -361,9 +367,10 @@ public sealed class CacheManagementService(
             return clear;
         }
 
-        var refreshed = await QuickRefreshAsync(gameId, cancellationToken);
+        var refreshed = await cacheService.PrepareCacheAsync(
+            new CacheRequest(Guid.NewGuid(), gameId, ForceRefresh: true, RestoreQuarantine: false), cancellationToken);
         return refreshed.Status is CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady
-            ? clear
+            ? clear with { TranslationNotice = refreshed.TranslationNotice }
             : clear with { Status = $"rebuild_failed:{refreshed.ErrorCode ?? refreshed.Status.ToString()}" };
     }
 
@@ -400,6 +407,15 @@ public sealed class CacheManagementService(
         }
 
         EnsureSafeManagedDirectoryTarget(game.CacheRoot, "cache_root");
+        try
+        {
+            new CacheStore(factory, translationAssets).ProtectTranslations(game);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
+        {
+            return new CacheClearResult("translation_protection_failed", game.GameId, false, hasPossibleSaveData,
+                [.. detected, error.Message], null);
+        }
         var stats = DirectoryStats(game.CacheRoot);
         var quarantineRoot = Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine");
         Directory.CreateDirectory(quarantineRoot);
@@ -656,7 +672,8 @@ public sealed class CacheManagementService(
         return result;
     }
 
-    private static (long FileCount, long TotalBytes) CopyProtectedUserData(string cacheRoot, string protectedRoot, IReadOnlyList<string> protectedPaths)
+    private static (long FileCount, long TotalBytes) CopyProtectedUserData(string cacheRoot, string protectedRoot,
+        IReadOnlyList<string> protectedPaths, HashSet<string> translationPaths)
     {
         Directory.CreateDirectory(protectedRoot);
         foreach (var sourcePath in protectedPaths)
@@ -674,7 +691,7 @@ public sealed class CacheManagementService(
                 {
                     throw new CacheException(CacheResultStatus.InvalidCachePath, "protected_path_reparse_point", $"Protected path is a reparse point: {sourcePath}");
                 }
-                CopyDirectory(sourcePath, destinationPath);
+                CopyDirectory(sourcePath, destinationPath, file => !translationPaths.Contains(file));
             }
             else if (File.Exists(sourcePath))
             {
@@ -686,7 +703,7 @@ public sealed class CacheManagementService(
         return DirectoryStats(protectedRoot);
     }
 
-    private static void CopyDirectory(string sourceRoot, string destinationRoot)
+    private static void CopyDirectory(string sourceRoot, string destinationRoot, Func<string, bool> include)
     {
         Directory.CreateDirectory(destinationRoot);
         foreach (var directory in EnumerateDirectoriesWithoutReparsePoints(sourceRoot))
@@ -694,7 +711,7 @@ public sealed class CacheManagementService(
             Directory.CreateDirectory(Path.Combine(destinationRoot, Path.GetRelativePath(sourceRoot, directory)));
         }
 
-        foreach (var file in EnumerateFilesWithoutReparsePoints(sourceRoot))
+        foreach (var file in EnumerateFilesWithoutReparsePoints(sourceRoot).Where(include))
         {
             var destination = Path.Combine(destinationRoot, Path.GetRelativePath(sourceRoot, file));
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);

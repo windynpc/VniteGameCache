@@ -1,12 +1,32 @@
 using Microsoft.Data.Sqlite;
+using VniteGameCache.Indexing;
 using VniteGameCache.Persistence;
 
 namespace VniteGameCache.Caching;
 
-public sealed class CacheStore(SqliteConnectionFactory factory)
+public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAssets? translationAssets = null)
 {
+    public TranslationAssets Translations { get; } = translationAssets ?? TranslationAssets.Default();
     public GameRecord? GetGame(string gameId) => new GameRepository(factory).GetById(gameId);
     public IReadOnlyList<FileEntryRecord> GetFiles(string gameId) => new FileEntryRepository(factory).ListByGame(gameId);
+
+    public void ProtectTranslations(GameRecord game, IReadOnlyList<FileEntryRecord>? index = null)
+    {
+        var sideRoot = Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT");
+        Translations.Protect(game, index ?? GetFiles(game.GameId),
+            new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null, sideRoot,
+            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray());
+    }
+
+    public string? RestoreTranslations(GameRecord game, IReadOnlyList<FileEntryRecord> index) =>
+        Translations.Restore(game, index, () => SourceMatchesIndex(game, index));
+
+    public bool CanReuseTranslationQuarantine(GameRecord game, IReadOnlyList<FileEntryRecord> index) =>
+        Translations.CanReuseQuarantine(game, index, () => SourceMatchesIndex(game, index));
+
+    private bool SourceMatchesIndex(GameRecord game, IReadOnlyList<FileEntryRecord> index) =>
+        new SourceQuickProbe().Probe(game, index, new DirectoryFingerprintRepository(factory).ListByGame(game.GameId))
+            .Status == SourceQuickProbeStatus.Unchanged;
 
     public void CreateTask(TaskRecord task) => new TaskRepository(factory).Create(task);
 

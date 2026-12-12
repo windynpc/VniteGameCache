@@ -46,7 +46,9 @@ public sealed class CacheService(
                 return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory);
             }
 
-            var restoredFromQuarantine = store.TryRestoreLatestQuarantine(game, plan);
+            store.ProtectTranslations(game, files);
+            var restoredFromQuarantine = request.RestoreQuarantine && store.CanReuseTranslationQuarantine(game, files) &&
+                store.TryRestoreLatestQuarantine(game, plan);
             if (restoredFromQuarantine)
             {
                 store.MarkTask(taskId, TaskState.Verifying);
@@ -54,8 +56,10 @@ public sealed class CacheService(
                 {
                     verifier.VerifyFast(plan, files);
                     verifier.WriteReadyMarker(plan);
+                    var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
-                    return new CacheResult(CacheResultStatus.Success, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory);
+                    return new CacheResult(CacheResultStatus.Success, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory)
+                    { TranslationNotice = translationNotice };
                 }
                 catch (CacheException error) when (error.Status == CacheResultStatus.VerificationFailed)
                 {
@@ -120,6 +124,7 @@ public sealed class CacheService(
                     store.MarkTask(taskId, TaskState.Verifying);
                     verifier.VerifyFast(plan, files);
                     verifier.WriteReadyMarker(plan);
+                    var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
                     WriteProgressSnapshot(command, latestProgress with
                     {
@@ -130,7 +135,8 @@ public sealed class CacheService(
                         IsEstimate = false,
                         UpdatedUtc = DateTimeOffset.UtcNow
                     });
-                    return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory);
+                    return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory)
+                    { TranslationNotice = translationNotice };
                 }
                 catch (CacheException)
                 {
@@ -162,6 +168,7 @@ public sealed class CacheService(
                 UpdatedUtc: DateTimeOffset.UtcNow));
             verifier.VerifyFast(plan, files);
             verifier.WriteReadyMarker(plan);
+            var completedTranslationNotice = store.RestoreTranslations(game, files);
             store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
             WriteProgressSnapshot(command, new CacheProgress(
                 "Completed",
@@ -174,7 +181,8 @@ public sealed class CacheService(
                 robocopy.ExitCode,
                 IsEstimate: false,
                 UpdatedUtc: DateTimeOffset.UtcNow));
-            return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory);
+            return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory)
+            { TranslationNotice = completedTranslationNotice };
         }
         catch (OperationCanceledException)
         {

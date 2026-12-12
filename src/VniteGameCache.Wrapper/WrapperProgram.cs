@@ -342,6 +342,7 @@ public static class WrapperRunner
         }
 
         feedback.Preparation = prepareResponse.Message;
+        feedback.TranslationNotice = prepareResponse.TranslationNotice;
         if (!string.IsNullOrWhiteSpace(prepareResponse.LaunchExecutablePath))
         {
             executablePath = Path.GetFullPath(prepareResponse.LaunchExecutablePath);
@@ -365,6 +366,8 @@ public static class WrapperRunner
         }
 
         await log.WriteAsync(request, "wrapper", "agent_ready", null, executablePath, "ready", prepareResponse.Message);
+        if (prepareResponse.TranslationNotice is { } translationNotice)
+            await log.WriteAsync(request, "wrapper", "translation_assets", null, null, "checked", translationNotice);
 
         try
         {

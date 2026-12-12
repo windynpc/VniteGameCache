@@ -1002,6 +1002,110 @@ public sealed class CachingTests
         }
     }
 
+    [Theory]
+    [InlineData("lru")]
+    [InlineData("clear")]
+    [InlineData("rebuild")]
+    public async Task Cleanup_protects_local_translation_before_cache_removal(string action)
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe", "MTool挂载翻译.txt");
+        fixture.CreateGameAndIndex();
+        Assert.Equal(CacheResultStatus.Success, (await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"))).Status);
+        var translation = Path.Combine(fixture.CacheRoot, "ManualTransFile.json");
+        File.WriteAllText(translation, "local translation");
+        if (action == "lru")
+            Assert.Single(fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(MaxTotalCacheBytes: 1, MinimumFreeSpaceBytes: 0), 1).Deleted);
+        else if (action == "rebuild")
+        {
+            var rebuild = await fixture.Management.CleanRebuildAsync("game-1");
+            Assert.True(rebuild.Cleared);
+            Assert.Contains("已恢复译文资产", rebuild.TranslationNotice);
+        }
+        else
+            Assert.True(fixture.Management.ClearCache(new CacheClearRequest("game-1", Force: true)).Cleared);
+        var manifest = Assert.Single(Directory.GetFiles(Path.Combine(fixture.Root, "translations"), "assets.json", SearchOption.AllDirectories));
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifest));
+        Assert.Equal("ManualTransFile.json", Assert.Single(document.RootElement.GetProperty("assets").EnumerateArray())
+            .GetProperty("relative_path").GetString());
+        var rebuilt = await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"));
+        Assert.Equal(action == "rebuild" ? CacheResultStatus.CacheAlreadyReady : CacheResultStatus.Success, rebuilt.Status);
+        Assert.Equal("local translation", File.ReadAllText(translation));
+        if (action == "lru") Assert.Contains("已恢复译文资产", rebuilt.TranslationNotice);
+    }
+
+    [Fact]
+    public async Task Translation_protection_handles_readonly_and_refuses_version_or_target_conflicts()
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateSource("Game.exe", "ManualTransFile.json");
+        fixture.CreateGameAndIndex();
+        Assert.Equal(CacheResultStatus.Success, (await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"))).Status);
+        var game = fixture.Games.GetById("game-1")!;
+        var store = new CacheStore(fixture.Factory, new TranslationAssets(Path.Combine(fixture.Root, "translations")));
+        var cacheFile = Path.Combine(fixture.CacheRoot, "ManualTransFile.json");
+        var sourceFile = Path.Combine(fixture.SourceRoot, "ManualTransFile.json");
+        store.ProtectTranslations(game);
+        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "translations")));
+        File.WriteAllText(cacheFile, "edited");
+        File.SetAttributes(cacheFile, FileAttributes.ReadOnly);
+        try
+        {
+            store.ProtectTranslations(game);
+            Assert.True(File.GetAttributes(cacheFile).HasFlag(FileAttributes.ReadOnly));
+        }
+        finally { File.SetAttributes(cacheFile, FileAttributes.Normal); }
+        var side = Directory.CreateDirectory(Path.Combine(fixture.Root, "side-assets")).FullName;
+        File.WriteAllText(Path.Combine(side, ".vgc-translation-backup-root"), "");
+        store.Translations.Protect(game, store.GetFiles(game.GameId), sideRoot: side);
+        Assert.Single(Directory.GetFiles(side, "assets.json", SearchOption.AllDirectories));
+        Assert.Throws<IOException>(() =>
+            store.Translations.Protect(game, store.GetFiles(game.GameId), sideRoot: fixture.SourceRoot));
+        File.Copy(sourceFile, cacheFile, overwrite: true);
+        Assert.Contains("目标冲突", store.Translations.Restore(game, store.GetFiles(game.GameId)));
+        Assert.Equal(File.ReadAllText(sourceFile), File.ReadAllText(cacheFile));
+        File.Delete(cacheFile);
+        File.AppendAllText(Path.Combine(fixture.SourceRoot, "Game.exe"), "version change");
+        Assert.Contains("来源版本未通过复核", store.RestoreTranslations(game, store.GetFiles(game.GameId)));
+        fixture.IndexAgain();
+        Assert.Contains("版本冲突", store.Translations.Restore(fixture.Games.GetById(game.GameId)!, store.GetFiles(game.GameId)));
+        Assert.False(File.Exists(cacheFile));
+        Assert.Single(Directory.GetFiles(Path.Combine(fixture.Root, "translations"), "assets.json", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void Translation_protection_does_not_follow_linked_working_directory()
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateSource("bin/Game.exe");
+        fixture.CreateGameAndIndex("bin/Game.exe", "bin");
+        var external = Directory.CreateDirectory(Path.Combine(fixture.Root, "external")).FullName;
+        File.WriteAllText(Path.Combine(external, "ManualTransFile.json"), "outside");
+        Directory.CreateDirectory(fixture.CacheRoot);
+        var link = Path.Combine(fixture.CacheRoot, "bin");
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new System.Diagnostics.ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add("-NoProfile");
+            info.ArgumentList.Add("-Command");
+            info.ArgumentList.Add("New-Item -ItemType Junction -Path $env:VGC_ASSET_TEST_LINK -Target $env:VGC_ASSET_TEST_TARGET -ErrorAction Stop | Out-Null");
+            info.Environment["VGC_ASSET_TEST_LINK"] = link;
+            info.Environment["VGC_ASSET_TEST_TARGET"] = external;
+            using var command = System.Diagnostics.Process.Start(info)!;
+            Assert.True(command.WaitForExit(5000));
+            Assert.Equal(0, command.ExitCode);
+        }
+        else Directory.CreateSymbolicLink(link, external);
+        try
+        {
+            var store = new CacheStore(fixture.Factory, new TranslationAssets(Path.Combine(fixture.Root, "translations")));
+            store.ProtectTranslations(fixture.Games.GetById("game-1")!);
+            Assert.False(Directory.Exists(Path.Combine(fixture.Root, "translations")));
+            Assert.True(File.Exists(Path.Combine(external, "ManualTransFile.json")));
+        }
+        finally { Directory.Delete(link); }
+    }
+
     private sealed class TestFixture : IDisposable
     {
         private readonly string root;
@@ -1030,13 +1134,14 @@ public sealed class CachingTests
                 new ManifestBuilder(),
                 new IndexingOptions(Path.Combine(root, "manifests")));
             Cache = new CacheService(
-                new CacheStore(Factory),
+                new CacheStore(Factory, new TranslationAssets(Path.Combine(root, "translations"))),
                 new CopyPlanner(),
                 new RobocopyCommandBuilder(Path.Combine(root, "logs")),
                 Runner,
                 new CacheVerifier(),
                 minimumFreeSpaceBytes: 0);
-            Management = new CacheManagementService(Factory, Cache, availableFreeSpaceProvider: availableFreeSpaceProvider, deleteDirectory: deleteDirectory);
+            Management = new CacheManagementService(Factory, Cache, availableFreeSpaceProvider: availableFreeSpaceProvider,
+                deleteDirectory: deleteDirectory, translationAssets: new TranslationAssets(Path.Combine(root, "translations")));
         }
 
         public static TestFixture Create(Func<string, long>? availableFreeSpaceProvider = null, Action<string>? deleteDirectory = null) =>

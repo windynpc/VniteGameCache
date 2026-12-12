@@ -22,7 +22,8 @@ public sealed record CacheRequest(
     string GameId,
     bool ForceRefresh = false,
     VerificationPolicy VerificationPolicy = VerificationPolicy.Fast,
-    bool LaunchAfterCache = false);
+    bool LaunchAfterCache = false,
+    bool RestoreQuarantine = true);
 
 public sealed record CopyPlan(
     string GameId,
@@ -46,7 +47,11 @@ public sealed record CacheResult(
     CopyPlan? Plan,
     int? RobocopyExitCode,
     string? LaunchExecutablePath,
-    string? LaunchWorkingDirectory);
+    string? LaunchWorkingDirectory)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? TranslationNotice { get; init; }
+}
 
 public sealed record CacheProgress(
     string Phase,
