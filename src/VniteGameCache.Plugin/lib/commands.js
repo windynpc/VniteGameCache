@@ -190,7 +190,9 @@ async function runControlCommandRequest() {
     try {
       const action = String(request.action || '').trim().toLowerCase()
       let result
-      if (action === 'status') {
+      if (action === 'upgrade-runtime') {
+        result = await require('./migration').upgradeSharedRuntime(request)
+      } else if (action === 'status') {
         result = await getPerGameWrapperStatus(request)
       } else if (action === 'migrate') {
         result = await migrateSingleEntryToPerGameWrapper(request)

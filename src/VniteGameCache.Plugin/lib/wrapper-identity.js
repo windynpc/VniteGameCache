@@ -23,7 +23,8 @@ function isPerGameWrapperManagedLocalDoc(local, gameId, wrappersRoot = getPerGam
   if (local.launcher.fileConfig?.monitorMode !== 'file') return false
   try {
     const paths = getPerGameWrapperPaths(wrappersRoot, gameId)
-    return pathEquals(local.launcher.fileConfig?.monitorPath, paths.wrapperExePath)
+    return pathEquals(local.launcher.fileConfig?.monitorPath, paths.wrapperExePath) ||
+      pathEquals(local.launcher.fileConfig?.monitorPath, require('./shared-runtime').thinPath(gameId))
   } catch {
     return false
   }

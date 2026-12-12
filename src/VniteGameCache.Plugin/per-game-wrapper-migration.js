@@ -1,3 +1,4 @@
+const { thinPath, deployThin, removeThin } = require('./lib/shared-runtime')
 const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
@@ -61,6 +62,7 @@ function shouldIncludeRelativeFile(relPosix) {
   const lower = relPosix.toLowerCase()
   const base = path.posix.basename(lower)
   if (base.includes('.bak-') || base.endsWith('.bak') || base.endsWith('.pdb')) return false
+  if (base === 'vgc.launcher.exe') return false
   if (base.startsWith('vnitegamecache.controlpanel')) return false
   if (base.startsWith('vnitegamecache.testgame')) return false
   if (lower.startsWith('integrations/')) return false
@@ -284,7 +286,7 @@ function commandLineMatchesGameId(commandLine, canonicalId) {
 
 function queryWrapperProcesses() {
   const script = [
-    '$procs = Get-CimInstance Win32_Process -Filter "Name=\'VniteGameCache.Wrapper.exe\' OR Name=\'dotnet.exe\'" -ErrorAction Stop',
+    '$procs = Get-CimInstance Win32_Process -Filter "Name=\'VniteGameCache.Wrapper.exe\' OR Name=\'VGC.Launcher.exe\' OR Name=\'dotnet.exe\'" -ErrorAction Stop',
     'if ($null -eq $procs) { "[]" } else { @($procs | ForEach-Object { [PSCustomObject]@{ ProcessId = $_.ProcessId; Name = $_.Name; ExecutablePath = $_.ExecutablePath; CommandLine = $_.CommandLine } }) | ConvertTo-Json -Compress }'
   ].join('; ')
   const raw = runPowerShell(script)
@@ -318,6 +320,11 @@ function probeWrapperProcessState({ gameId = '', wrapperExePath = '', queryProce
     const exePath = item.ExecutablePath ? path.resolve(String(item.ExecutablePath)).toLowerCase() : ''
     const cmdLine = String(item.CommandLine || '')
     const nameLower = String(item.Name || '').toLowerCase()
+    if (nameLower === 'vgc.launcher.exe') {
+      if (!exePath) incompleteProcessDetails = true
+      else if (canonicalId && path.basename(path.dirname(exePath)) === canonicalId) matchedPids.push(item.ProcessId)
+      continue
+    }
     const matchesPerGameExe = Boolean(targetExe && exePath && exePath === targetExe)
     const isWrapperProc = nameLower === 'vnitegamecache.wrapper.exe' || cmdLine.toLowerCase().includes('vnitegamecache.wrapper')
     const matchesLegacyShared = Boolean(canonicalId && isWrapperProc && commandLineMatchesGameId(cmdLine, canonicalId))
@@ -430,9 +437,14 @@ function preparePerGameWrapperMigration({
   wrappersRoot,
   shortcutRoot,
   extraWrapperArgs = '',
-  existingBackup = null
+  existingBackup = null,
+  route = 'v1'
 }) {
   const paths = getPerGameWrapperPaths(wrappersRoot, gameId)
+  if (route === 'v2') {
+    paths.wrapperExePath = thinPath(paths.canonicalId)
+    paths.wrapperDir = path.dirname(paths.wrapperExePath)
+  }
   const canonicalId = paths.canonicalId
   if (!localDoc || typeof localDoc !== 'object') {
     throw new Error(`localDoc is required for ${canonicalId}`)
@@ -460,7 +472,7 @@ function preparePerGameWrapperMigration({
   const argsText = buildCanonicalShortcutArgs(canonicalId, originalShortcut?.Arguments || '', extraWrapperArgs)
 
   if (
-    existingBackup?.state === 'migrated' &&
+    route === 'v1' && existingBackup?.state === 'migrated' &&
     localDoc?.launcher?.mode === 'file' &&
     localDoc?.launcher?.fileConfig?.monitorMode === 'file' &&
     String(localDoc?.launcher?.fileConfig?.monitorPath || '').toLowerCase() === paths.wrapperExePath.toLowerCase() &&
@@ -488,7 +500,7 @@ function preparePerGameWrapperMigration({
     }
   }
 
-  const nextLocal = cloneJson(baseLocalDoc)
+  const nextLocal = cloneJson(localDoc)
   nextLocal._id = nextLocal._id || canonicalId
   nextLocal.path = {
     ...(nextLocal.path || {}),
@@ -525,6 +537,7 @@ function preparePerGameWrapperMigration({
 
   const backup = {
     schema_version: 2,
+    route,
     state: 'migrating',
     game_id: canonicalId,
     backed_up_utc: (preservePriorSnapshot && existingBackup.backed_up_utc) || new Date().toISOString(),
@@ -563,8 +576,10 @@ async function migrateEntryTransaction({
   writeGameLocal,
   verifyGameLocal = null,
   isGameRunning = null,
-  beforeWriteGameLocal = null
+  beforeWriteGameLocal = null,
+  route = 'v1'
 }) {
+  if (!['v1', 'v2'].includes(route)) throw Error('Unknown launcher route')
   if (typeof persistBackup !== 'function') throw new Error('persistBackup callback is required')
   if (typeof writeGameLocal !== 'function') throw new Error('writeGameLocal callback is required')
 
@@ -589,7 +604,8 @@ async function migrateEntryTransaction({
     wrappersRoot: paths.wrappersRoot,
     shortcutRoot,
     extraWrapperArgs,
-    existingBackup
+    existingBackup,
+    route
   })
 
   if (prepared.already_migrated) {
@@ -604,23 +620,21 @@ async function migrateEntryTransaction({
     }
   }
 
-  // Step 1: Persist pre-migration rollback snapshot FIRST (zero disk/GameDB changes yet).
+  const previous = fs.existsSync(prepared.shortcut_path)
+    ? { shortcut_path: prepared.shortcut_path, ...readShortcutInfo(prepared.shortcut_path) } : null
   await persistBackup(prepared.backup)
-
-  // Step 2: Deploy per-game Wrapper copy.
-  const deployment = deployPerGameWrapper({ gameId: canonicalId, sourceBinDir, wrappersRoot: paths.wrappersRoot })
-
-  // Step 3: Rewrite shortcut with read-back verification.
-  writeShortcut({
-    shortcutPath: prepared.shortcut_path,
-    targetPath: deployment.wrapper_exe_path,
-    argumentsText: prepared.args_text,
-    workingDirectory: deployment.wrapper_dir,
-    description: `VGC per-game Wrapper; game_id=${canonicalId}`
-  })
-
-  // Step 4: Write & verify Vnite GameDB, with compensating restore on failure.
+  let deployment
   try {
+    deployment = route === 'v2'
+      ? deployThin(canonicalId, sourceBinDir, collectSameBuildRuntimeFiles(sourceBinDir))
+      : deployPerGameWrapper({ gameId: canonicalId, sourceBinDir, wrappersRoot: paths.wrappersRoot })
+    writeShortcut({
+      shortcutPath: prepared.shortcut_path,
+      targetPath: deployment.wrapper_exe_path,
+      argumentsText: prepared.args_text,
+      workingDirectory: deployment.wrapper_dir,
+      description: `VGC per-game Wrapper; game_id=${canonicalId}`
+    })
     if (beforeWriteGameLocal) {
       await beforeWriteGameLocal({ backup: prepared.backup, shortcutPath: prepared.shortcut_path, deployment })
     }
@@ -633,16 +647,16 @@ async function migrateEntryTransaction({
     }
   } catch (error) {
     try {
-      if (prepared.backup.original_shortcut?.shortcut_path) {
+      if (previous?.shortcut_path) {
         writeShortcut({
-          shortcutPath: prepared.backup.original_shortcut.shortcut_path,
-          targetPath: prepared.backup.original_shortcut.TargetPath,
-          argumentsText: prepared.backup.original_shortcut.Arguments || '',
+          shortcutPath: previous.shortcut_path,
+          targetPath: previous.TargetPath,
+          argumentsText: previous.Arguments || '',
           workingDirectory:
-            prepared.backup.original_shortcut.WorkingDirectory ||
-            path.dirname(prepared.backup.original_shortcut.TargetPath),
-          description: prepared.backup.original_shortcut.Description || '',
-          windowStyle: prepared.backup.original_shortcut.WindowStyle || 7
+            previous.WorkingDirectory ||
+            path.dirname(previous.TargetPath),
+          description: previous.Description || '',
+          windowStyle: previous.WindowStyle || 7
         })
       } else if (prepared.shortcut_path && fs.existsSync(prepared.shortcut_path)) {
         fs.rmSync(prepared.shortcut_path, { force: true })
@@ -650,11 +664,11 @@ async function migrateEntryTransaction({
     } catch { /* Best-effort shortcut compensation; original backup remains persisted. */ }
 
     try {
-      await writeGameLocal(canonicalId, prepared.backup.local_doc)
+      await writeGameLocal(canonicalId, localDoc)
     } catch { /* Best-effort GameDB compensation; original backup remains persisted. */ }
 
     try {
-      await persistBackup({
+      await persistBackup(existingBackup || {
         ...prepared.backup,
         state: 'migrating_failed',
         last_error: error.message,
@@ -667,6 +681,7 @@ async function migrateEntryTransaction({
 
   const finalizedBackup = {
     ...prepared.backup,
+    ...(route === 'v2' ? { launcher_sha256: deployment.launcher_sha256 } : {}),
     state: 'migrated',
     migrated_utc: new Date().toISOString(),
     build_fingerprint: deployment.build_fingerprint,
@@ -818,7 +833,9 @@ async function rollbackEntryTransaction({
   }
 
   let removedDir = false
-  if (removePerGameWrapperDir && backup.per_game_wrapper_dir) {
+  if (removePerGameWrapperDir && backup.route === 'v2') {
+    removedDir = removeThin(canonicalId, wrapperExe, backup.launcher_sha256)
+  } else if (removePerGameWrapperDir && backup.per_game_wrapper_dir) {
     const dir = assertSafeNonRootPath(backup.per_game_wrapper_dir, 'per_game_wrapper_dir')
     assertNotReparsePoint(dir, 'per_game_wrapper_dir')
     if (fs.existsSync(dir)) {

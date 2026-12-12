@@ -51,7 +51,9 @@ async function inspectVgcShortcut(shortcutPath, wrapperPath, gameId, sqliteMap =
         return null
       }
     })()
-    const targetMatches = (perGamePaths && pathEquals(result.target_path, perGamePaths.wrapperExePath)) ||
+    const thin = require('./shared-runtime').thinPath(gameId)
+    const thinMatch = pathEquals(result.target_path, thin) && fs.existsSync(thin)
+    const targetMatches = thinMatch || (perGamePaths && pathEquals(result.target_path, perGamePaths.wrapperExePath)) ||
       (wrapperPath.toLowerCase().endsWith('.dll')
         ? path.basename(result.target_path).toLowerCase() === 'dotnet.exe' && result.arguments.toLowerCase().includes(wrapperPath.toLowerCase())
         : pathEquals(result.target_path, wrapperPath))
@@ -59,7 +61,7 @@ async function inspectVgcShortcut(shortcutPath, wrapperPath, gameId, sqliteMap =
       result.status = 'ShortcutTargetMismatch'
       return result
     }
-    const workingDirectoryMatches = !result.working_directory ||
+    const workingDirectoryMatches = !result.working_directory || (thinMatch && pathEquals(result.working_directory, path.dirname(thin))) ||
       pathEquals(result.working_directory, path.dirname(wrapperPath)) ||
       (perGamePaths && pathEquals(result.working_directory, perGamePaths.wrapperDir))
     if (!workingDirectoryMatches) {

@@ -456,6 +456,34 @@ async function runTransactionAndPluginTests(root, binV1, binV2) {
     await new Promise((r) => setTimeout(r, 2200))
     assert.strictEqual(fs.readFileSync(path.join(vgcDataRoot, 'wrappers', g1, 'VniteGameCache.Wrapper.dll'), 'utf8'), 'VniteGameCache.Wrapper.dll:v2')
 
+    // v1 -> v2 -> v1 with one immutable initial snapshot and two shared releases.
+    fs.writeFileSync(path.join(binV1, 'VGC.Launcher.exe'), 'stub')
+    const thin = await plugin.__test.migrateSingleEntryToPerGameWrapper({ game_id: g1, route: 'v2' })
+    const target = path.join(vgcDataRoot, 'launchers-v2', g1, 'VGC.Launcher.exe')
+    assert.strictEqual(thin.wrapper_exe_path, target)
+    assert.strictEqual(thin.retired, true)
+    assert.deepStrictEqual(fs.readdirSync(path.dirname(target)), ['VGC.Launcher.exe'])
+    assert.deepStrictEqual(thin.backup.original_shortcut, m1.backup.original_shortcut)
+    assert.deepStrictEqual(thin.backup.local_doc, m1.backup.local_doc)
+    assert.strictEqual(gameLocals.get(g1).launcher.fileConfig.monitorPath, target)
+    const runtime = require('../src/VniteGameCache.Plugin/lib/shared-runtime')
+    const initial = runtime.readBuild()
+    const stamp = fs.statSync(target).mtimeMs
+    await assert.rejects(() => ipcHandlers.get('vgc:shared-runtime-upgrade')(null, {}), /scope/)
+    const upgraded = await ipcHandlers.get('vgc:shared-runtime-upgrade')(null, { scope: 'shared', source_bin_dir: binV2 })
+    assert.notStrictEqual(runtime.readBuild(), initial)
+    assert.strictEqual(runtime.readBuild(), upgraded.build_fingerprint)
+    assert.strictEqual(fs.statSync(target).mtimeMs, stamp)
+    assert(fs.existsSync(path.join(vgcDataRoot, 'runtime/releases', initial, 'VniteGameCache.Wrapper.dll')))
+    const probe = require('../src/VniteGameCache.Plugin/per-game-wrapper-migration').probeWrapperProcessState
+    const queryProcesses = () => [{ ProcessId: 42, Name: 'VGC.Launcher.exe', ExecutablePath: target }]
+    assert.strictEqual(probe({ gameId: g1, queryProcesses }).state, 'running')
+    assert.strictEqual(probe({ gameId: g2, queryProcesses }).state, 'stopped')
+    const back = await plugin.__test.migrateSingleEntryToPerGameWrapper({ game_id: g1, route: 'v1' })
+    assert.deepStrictEqual(back.backup.original_shortcut, m1.backup.original_shortcut)
+    assert.strictEqual(back.retired, true)
+    assert(!fs.existsSync(target))
+
     // Rollback g1 -> restores legacy .lnk & monitorPath, removes per-game dir
     const r1 = await plugin.__test.rollbackSingleEntryFromPerGameWrapper({ game_id: g1 })
     assert.strictEqual(r1.ok, true)

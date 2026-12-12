@@ -66,6 +66,8 @@ async function applyPendingPerGameWrapperUpgrade(gameId) {
   const pending = await pluginState.apiRef.PluginDB.getValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
   if (!pending) return { ok: true, skipped: true, reason: 'no_pending_upgrade', game_id: canonicalId }
 
+  const current = await pluginState.apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  if (current?.route === 'v2') return { ok: true, skipped: true, reason: 'shared_runtime' }
   const wrappersRoot = getPerGameWrappersRoot(pending.wrappers_root)
   const sourceBinDir = pending.source_bin_dir || (await resolvePerGameSourceBinDir({}))
   const result = await upgradePerGameWrapperSafe({

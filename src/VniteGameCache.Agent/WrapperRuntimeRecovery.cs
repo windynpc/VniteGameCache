@@ -29,7 +29,7 @@ public static class WrapperRuntimeRecovery
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
         };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command",
-            """$ErrorActionPreference='Stop'; $items=@(Get-CimInstance Win32_Process -Filter "Name='VniteGameCache.Wrapper.exe' OR Name='dotnet.exe'" | Select-Object Name, CommandLine); ConvertTo-Json -InputObject $items -Compress"""
+            """$ErrorActionPreference='Stop'; $items=@(Get-CimInstance Win32_Process -Filter "Name='VniteGameCache.Wrapper.exe' OR Name='VGC.Launcher.exe' OR Name='dotnet.exe'" | Select-Object Name, CommandLine, ExecutablePath); ConvertTo-Json -InputObject $items -Compress"""
         })
         {
             startInfo.ArgumentList.Add(argument);
@@ -50,6 +50,14 @@ public static class WrapperRuntimeRecovery
             var pattern = $@"(?:^|\s)""?--game-id(?:=|\s+)[""']?\{{?{Regex.Escape(session.GameId)}\}}?[""']?(?:\s|$)";
             foreach (var item in document.RootElement.EnumerateArray())
             {
+                if (item.GetProperty("Name").GetString()?.Equals("VGC.Launcher.exe", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    var image = item.GetProperty("ExecutablePath").GetString();
+                    if (string.IsNullOrWhiteSpace(image)) return WrapperProcessState.Unknown;
+                    if (string.Equals(Path.GetFileName(Path.GetDirectoryName(image)), session.GameId, StringComparison.OrdinalIgnoreCase))
+                        return WrapperProcessState.Running;
+                    continue;
+                }
                 var commandLine = item.GetProperty("CommandLine").GetString();
                 if (string.IsNullOrWhiteSpace(commandLine)) return WrapperProcessState.Unknown;
                 if (commandLine.Contains("VniteGameCache.Wrapper", StringComparison.OrdinalIgnoreCase) &&

@@ -152,7 +152,7 @@ async function adoptExistingVniteGames({ apply, payload }) {
     stats.scanned++
     const local = await safeGetGameLocal(gameDb, gameId)
     const internal = await pluginState.apiRef.PluginDB.getValue(`internalGameId:${gameId}`, null)
-    if (internal?.archive_path) continue
+    if (internal?.archive_path || isPerGameWrapperManagedLocalDoc(local, gameId)) continue
     const sqliteRecord = sqlite.byGameId.get(gameId.toLowerCase()) || sqlite.byVniteGameId.get(gameId.toLowerCase()) || null
     const takeoverEvidence = findVgcTakeoverEvidence(local, wrapperPath, gameId)
     if (takeoverEvidence.has_takeover) {

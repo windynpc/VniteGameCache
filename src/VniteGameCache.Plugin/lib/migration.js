@@ -1,4 +1,7 @@
+const { thinPath, readBuild, publishRuntime, removeThin } = require('./shared-runtime')
+const crypto = require('crypto')
 const {
+  collectSameBuildRuntimeFiles,
   getPerGameWrapperPaths,
   migrateEntryTransaction,
   upgradePerGameWrapperSafe,
@@ -36,9 +39,11 @@ async function getPerGameWrapperStatus(payload = {}) {
   const local = await safeGetGameLocal(pluginState.apiRef.GameDB, canonicalId)
   const backup = await pluginState.apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
   const pendingUpgrade = await pluginState.apiRef.PluginDB.getValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
-  const manifestExists = fs.existsSync(paths.manifestPath)
+  const thin = backup?.route === 'v2'
+  const exe = thin ? thinPath(canonicalId) : paths.wrapperExePath
+  const manifestExists = !thin && fs.existsSync(paths.manifestPath)
   const manifest = manifestExists ? JSON.parse(fs.readFileSync(paths.manifestPath, 'utf8')) : null
-  const processCheck = await isSingleGameRunning(canonicalId, paths.wrapperExePath)
+  const processCheck = await isSingleGameRunning(canonicalId, exe)
   return {
     ok: true,
     game_id: canonicalId,
@@ -47,10 +52,11 @@ async function getPerGameWrapperStatus(payload = {}) {
     running: processCheck.state === 'unknown' ? null : processCheck.running,
     process_state: processCheck.state,
     pending_upgrade: pendingUpgrade,
-    wrapper_exe_path: paths.wrapperExePath,
+    route: backup ? (backup.route || 'v1') : 'legacy',
+    wrapper_exe_path: exe,
     manifest_exists: manifestExists,
     wrapper_dll_sha256: manifest?.wrapper_dll_sha256 || null,
-    build_fingerprint: manifest?.build_fingerprint || null,
+    build_fingerprint: thin ? readBuild() : manifest?.build_fingerprint || null,
     has_backup: Boolean(backup?.local_doc)
   }
 }
@@ -77,7 +83,12 @@ async function migrateSingleEntryToPerGameWrapper(payload = {}) {
     path.join(getLocalAppDataRoot(), 'launchers')
   const existingBackup = await pluginState.apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
 
-  return await migrateEntryTransaction({
+  const route = payload.route ?? existingBackup?.route ?? 'v1'
+  if (route === 'v2' && payload.extra_wrapper_args) throw Error('Thin launcher accepts only the directory game ID')
+  const firstKey = 'firstWrapperRoute:' + canonicalId
+  const first = await pluginState.apiRef.PluginDB.getValue(firstKey, null)
+  const result = await migrateEntryTransaction({
+    route,
     gameId: canonicalId,
     displayName: payload.display_name || gameDoc?.metadata?.name || canonicalId,
     localDoc,
@@ -85,8 +96,11 @@ async function migrateSingleEntryToPerGameWrapper(payload = {}) {
     wrappersRoot,
     shortcutRoot,
     extraWrapperArgs: String(payload.extra_wrapper_args || '').trim(),
-    existingBackup,
+    existingBackup: existingBackup || first,
     persistBackup: async (snapshot) => {
+      if (!first && snapshot.state === 'migrating') {
+        await pluginState.apiRef.PluginDB.setValue(firstKey, snapshot)
+      }
       await pluginState.apiRef.PluginDB.setValue(perGameWrapperBackupKey(canonicalId), snapshot)
     },
     writeGameLocal: async (id, nextLocal) => {
@@ -99,6 +113,47 @@ async function migrateSingleEntryToPerGameWrapper(payload = {}) {
     },
     isGameRunning: isSingleGameRunning
   })
+  if (route === 'v2') {
+    await pluginState.apiRef.PluginDB.setValue(perGameWrapperPendingUpgradeKey(canonicalId), null)
+    await removePendingUpgradeIndex(canonicalId)
+  }
+  if (existingBackup?.state === 'migrated' && route !== (existingBackup.route || 'v1')) {
+    try {
+      result.retired = route === 'v2'
+        ? retireVerifiedCopy(getPerGameWrapperPaths(wrappersRoot, canonicalId))
+        : removeThin(canonicalId, existingBackup.per_game_wrapper_exe, existingBackup.launcher_sha256)
+    } catch { result.retired = false }
+  }
+  return result
+}
+
+// A modified or unrecognized v1 directory is left untouched.
+function retireVerifiedCopy(paths) {
+  const { wrapperDir, manifestPath, canonicalId } = paths
+  if (!fs.existsSync(manifestPath) || fs.lstatSync(wrapperDir).isSymbolicLink()) return false
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+  if (manifest.game_id !== canonicalId) return false
+  const files = fs.readdirSync(wrapperDir, { recursive: true, withFileTypes: true })
+  if (files.some(f => f.isSymbolicLink())) return false
+  const actual = files.filter(f => f.isFile()).map(f => path.join(f.parentPath || f.path, f.name))
+  if (actual.length !== manifest.files.length + 1) return false
+  for (const file of actual) {
+    if (file === manifestPath) continue
+    const rel = path.relative(wrapperDir, file).split(path.sep).join('/')
+    const expected = manifest.files.find(f => f.relative_path === rel)
+    if (!expected || expected.sha256 !== crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')) return false
+  }
+  for (const file of actual) fs.unlinkSync(file)
+  for (const dir of files.filter(f => f.isDirectory()).reverse()) fs.rmdirSync(path.join(dir.parentPath || dir.path, dir.name))
+  fs.rmdirSync(wrapperDir)
+  return true
+}
+
+async function upgradeSharedRuntime(payload = {}) {
+  if (payload.scope !== 'shared') throw Error('Explicit shared runtime scope required')
+  const source = await resolvePerGameSourceBinDir(payload)
+  const release = publishRuntime(source, collectSameBuildRuntimeFiles(source))
+  return { ok: true, scope: 'shared', ...release }
 }
 
 async function upgradeSingleEntryPerGameWrapper(payload = {}) {
@@ -108,6 +163,8 @@ async function upgradeSingleEntryPerGameWrapper(payload = {}) {
   const canonicalId = requireSingleExplicitGameId(payload)
   const wrappersRoot = getPerGameWrappersRoot(payload.wrappers_root)
   const sourceBinDir = await resolvePerGameSourceBinDir(payload)
+  const active = await pluginState.apiRef.PluginDB.getValue(perGameWrapperBackupKey(canonicalId), null)
+  if (active?.route === 'v2') throw Error('Use upgrade-runtime with explicit shared scope for v2')
   const result = await upgradePerGameWrapperSafe({
     gameId: canonicalId,
     sourceBinDir,
@@ -157,9 +214,23 @@ async function rollbackSingleEntryFromPerGameWrapper(payload = {}) {
     throw new Error(`No per-game Wrapper rollback snapshot found for ${canonicalId}`)
   }
 
+  const firstKey = 'firstWrapperRoute:' + canonicalId
+  if (!await pluginState.apiRef.PluginDB.getValue(firstKey, null)) {
+    await pluginState.apiRef.PluginDB.setValue(firstKey, { ...backup, state: 'original' })
+  }
+  const current = await safeGetGameLocal(gameDb, canonicalId)
+  if (!current) throw Error('Missing current game local document')
+  const original = backup.local_doc
+  const restored = structuredClone(current)
+  restored.path.gamePath = original.path.gamePath
+  restored.launcher.mode = original.launcher.mode
+  for (const [section, keys] of [['fileConfig', ['path', 'args', 'monitorMode', 'monitorPath']],
+    ['scriptConfig', ['workingDirectory', 'command', 'monitorMode', 'monitorPath']]]) {
+    for (const key of keys) restored.launcher[section][key] = original.launcher[section]?.[key]
+  }
   const result = await rollbackEntryTransaction({
     gameId: canonicalId,
-    backup,
+    backup: { ...backup, local_doc: restored },
     writeGameLocal: async (id, restoredLocal) => {
       await writeFullGameLocal(gameDb, id, restoredLocal)
     },
@@ -182,6 +253,7 @@ async function rollbackSingleEntryFromPerGameWrapper(payload = {}) {
 
 const { guardRouteWrite } = require('./route-guard')
 module.exports = {
+  upgradeSharedRuntime: guardRouteWrite(upgradeSharedRuntime),
   getPerGameWrapperStatus,
   migrateSingleEntryToPerGameWrapper: guardRouteWrite(migrateSingleEntryToPerGameWrapper),
   upgradeSingleEntryPerGameWrapper,

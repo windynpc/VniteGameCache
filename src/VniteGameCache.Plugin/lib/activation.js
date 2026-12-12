@@ -183,6 +183,8 @@ async function activate(api) {
     return await migrateSingleEntryToPerGameWrapper(payload || {})
   })
 
+  api.ipc.handle('vgc:shared-runtime-upgrade', (_event, payload) => require('./migration').upgradeSharedRuntime(payload))
+
   api.ipc.handle('vgc:per-game-wrapper-upgrade', async (_event, payload) => {
     return await upgradeSingleEntryPerGameWrapper(payload || {})
   })
@@ -311,6 +313,7 @@ async function deactivate(api) {
     api.ipc.removeHandler('vgc:mtool-validate')
     api.ipc.removeHandler('vgc:per-game-wrapper-status')
     api.ipc.removeHandler('vgc:per-game-wrapper-migrate')
+    api.ipc.removeHandler('vgc:shared-runtime-upgrade')
     api.ipc.removeHandler('vgc:per-game-wrapper-upgrade')
     api.ipc.removeHandler('vgc:per-game-wrapper-rollback')
     for (const channel of [
