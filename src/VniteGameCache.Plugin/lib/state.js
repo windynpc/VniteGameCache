@@ -1,0 +1,21 @@
+module.exports = {
+  pluginId: 'vnite-game-cache',
+  managedLauncherPresetId: 'vgc-managed-entry',
+  apiRef: null,
+  autoAdoptInterval: null,
+  autoAdoptStartupTimeout: null,
+  autoAdoptEventTimeout: null,
+  autoAdoptRunning: false,
+  autoArchiveInterval: null,
+  autoArchiveStartupTimeout: null,
+  autoCleanupInterval: null,
+  autoCleanupRunning: false,
+  controlCommandInterval: null,
+  savePathCommandRunning: false,
+  eventSubscriptions: [],
+  lifecycleSubscriptions: [],
+  activeRunningGameIds: new Set(),
+  pendingRuntimeRecovery: new Map(),
+  deferredUpgradeTimers: new Map(),
+  DEFAULT_DEFERRED_UPGRADE_DELAY_MS: 1500
+}

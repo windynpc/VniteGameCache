@@ -1,0 +1,304 @@
+const path = require('path')
+const fs = require('fs')
+const pluginState = require('./state')
+
+const { log } = require('./logs')
+const { getCommandsRoot, writeCommandResult } = require('./paths')
+const { runArchiveImport } = require('./library')
+const { runTakeoverConsistency, scanTakeoverResidue } = require('./consistency')
+const {
+  writeTakeoverConsistencyDiagnostics,
+  writeTakeoverResidueDiagnostics,
+  writeAdoptDiagnostics,
+  writeVniteSavePathDiagnostics
+} = require('./diagnostics')
+const { createTakeoverStats, adoptExistingVniteGames } = require('./adoption')
+const { clearTakeoverProperties } = require('./detach')
+const {
+  getPerGameWrapperStatus,
+  migrateSingleEntryToPerGameWrapper,
+  upgradeSingleEntryPerGameWrapper,
+  rollbackSingleEntryFromPerGameWrapper
+} = require('./migration')
+const { appendVniteSavePath, probeVniteSaveCapability } = require('./saves')
+
+function scheduleControlCommands() {
+  if (pluginState.controlCommandInterval) {
+    return
+  }
+
+  pluginState.controlCommandInterval = setInterval(() => {
+    runControlCommandRequest().catch(async (error) => {
+      await log('control_command_failed', { error: error.message })
+    })
+    runSavePathCommandRequest().catch(async (error) => {
+      await log('save_path_command_failed', { error: error.message })
+    })
+  }, 10_000)
+}
+
+async function runControlCommandRequest() {
+  if (pluginState.autoAdoptRunning || !pluginState.apiRef) {
+    return
+  }
+
+  const archiveRequestPath = path.join(getCommandsRoot(), 'archive-import-request.json')
+  if (fs.existsSync(archiveRequestPath)) {
+    const resultPath = path.join(getCommandsRoot(), 'archive-import-result.json')
+    let request
+    try {
+      request = JSON.parse(fs.readFileSync(archiveRequestPath, 'utf8'))
+      fs.rmSync(archiveRequestPath, { force: true })
+      pluginState.autoAdoptRunning = true
+      const result = await runArchiveImport(request)
+      writeCommandResult(resultPath, { ...result, request_id: request.request_id, status: 'complete' })
+      await log('archive_import_finished', { exit_code: result.exit_code, applied_count: result.vnite_result?.applied_count || 0 })
+    } catch (error) {
+      writeCommandResult(resultPath, { request_id: request?.request_id, status: 'error', success: false, error: error.message })
+      await log('archive_import_failed', { error: error.message })
+    } finally {
+      pluginState.autoAdoptRunning = false
+    }
+    return
+  }
+
+  const consistencyRequestPath = path.join(getCommandsRoot(), 'takeover-consistency-request.json')
+  if (fs.existsSync(consistencyRequestPath)) {
+    let request = {}
+    try {
+      request = JSON.parse(fs.readFileSync(consistencyRequestPath, 'utf8'))
+    } catch (error) {
+      fs.rmSync(consistencyRequestPath, { force: true })
+      await log('control_panel_takeover_consistency_request_invalid', { path: consistencyRequestPath, error: error.message })
+      return
+    }
+
+    fs.rmSync(consistencyRequestPath, { force: true })
+    pluginState.autoAdoptRunning = true
+    try {
+      const apply = request.apply === true && request.dry_run !== true
+      const result = await runTakeoverConsistency({ apply, payload: request })
+      await pluginState.apiRef.PluginDB.setValue(apply ? 'lastTakeoverConsistencyRepair' : 'lastTakeoverConsistencyScan', { ...result, reason: 'control_panel_request' })
+      writeTakeoverConsistencyDiagnostics(result, 'control_panel_request')
+      await log('control_panel_takeover_consistency_success', {
+        apply,
+        status: result.status,
+        scanned_count: result.stats?.scanned || 0,
+        adopted_count: result.stats?.adopted_success || 0,
+        failed_count: result.stats?.real_failures || 0
+      })
+    } catch (error) {
+      const failure = {
+        status: 'error',
+        error: error.message,
+        timestamp_utc: new Date().toISOString(),
+        stats: createTakeoverStats(),
+        rows: []
+      }
+      writeTakeoverConsistencyDiagnostics(failure, 'control_panel_request_failed')
+      await log('control_panel_takeover_consistency_failed', { error: error.message })
+    } finally {
+      pluginState.autoAdoptRunning = false
+    }
+    return
+  }
+
+  const clearRequestPath = path.join(getCommandsRoot(), 'clear-takeover-request.json')
+  if (fs.existsSync(clearRequestPath)) {
+    const clearResultPath = path.join(getCommandsRoot(), 'clear-takeover-result.json')
+    let request = {}
+    try {
+      request = JSON.parse(fs.readFileSync(clearRequestPath, 'utf8'))
+    } catch (error) {
+      fs.rmSync(clearRequestPath, { force: true })
+      await log('control_panel_clear_takeover_request_invalid', { path: clearRequestPath, error: error.message })
+      return
+    }
+
+    fs.rmSync(clearRequestPath, { force: true })
+    pluginState.autoAdoptRunning = true
+    try {
+      const apply = request.apply !== false && request.dry_run !== true
+      const result = apply
+        ? await clearTakeoverProperties({ apply: true, payload: request })
+        : { scan: await scanTakeoverResidue(request) }
+      await pluginState.apiRef.PluginDB.setValue('lastClearTakeoverProperties', { ...result, reason: 'control_panel_request' })
+      writeTakeoverResidueDiagnostics(result.scan || result, 'control_panel_request')
+      writeCommandResult(clearResultPath, {
+        request_id: request.request_id,
+        requested_utc: request.requested_utc,
+        success: (result.failed_count || 0) === 0,
+        cleared_count: result.cleared_count || 0,
+        failed_count: result.failed_count || 0,
+        residue_count: result.scan?.residue_count || result.residue_count || 0,
+        error: result.failed?.[0]?.error || null
+      })
+      await log('control_panel_clear_takeover_success', {
+        apply,
+        cleared_count: result.cleared_count || 0,
+        residue_count: result.scan?.residue_count || result.residue_count || 0,
+        readopted_count: result.readopt?.adopted_count || 0
+      })
+    } catch (error) {
+      const failure = {
+        status: 'error',
+        error: error.message,
+        timestamp_utc: new Date().toISOString(),
+        residues: []
+      }
+      writeTakeoverResidueDiagnostics(failure, 'control_panel_request_failed')
+      writeCommandResult(clearResultPath, { request_id: request.request_id, requested_utc: request.requested_utc, success: false, error: error.message })
+      await log('control_panel_clear_takeover_failed', { error: error.message })
+    } finally {
+      pluginState.autoAdoptRunning = false
+    }
+    return
+  }
+
+  const perGameRequestPath = path.join(getCommandsRoot(), 'per-game-wrapper-request.json')
+  if (fs.existsSync(perGameRequestPath)) {
+    const perGameResultPath = path.join(getCommandsRoot(), 'per-game-wrapper-result.json')
+    let request = {}
+    try {
+      request = JSON.parse(fs.readFileSync(perGameRequestPath, 'utf8'))
+    } catch (error) {
+      fs.rmSync(perGameRequestPath, { force: true })
+      writeCommandResult(perGameResultPath, { ok: false, success: false, error: error.message })
+      await log('control_panel_per_game_wrapper_request_invalid', { path: perGameRequestPath, error: error.message })
+      return
+    }
+
+    fs.rmSync(perGameRequestPath, { force: true })
+    pluginState.autoAdoptRunning = true
+    try {
+      const action = String(request.action || '').trim().toLowerCase()
+      let result
+      if (action === 'status') {
+        result = await getPerGameWrapperStatus(request)
+      } else if (action === 'migrate') {
+        result = await migrateSingleEntryToPerGameWrapper(request)
+      } else if (action === 'upgrade') {
+        result = await upgradeSingleEntryPerGameWrapper(request)
+      } else if (action === 'rollback') {
+        result = await rollbackSingleEntryFromPerGameWrapper(request)
+      } else {
+        throw new Error(`Unsupported per-game-wrapper action: ${request.action || '<empty>'}`)
+      }
+      writeCommandResult(perGameResultPath, {
+        request_id: request.request_id || null,
+        action,
+        success: true,
+        ...result
+      })
+      await log('control_panel_per_game_wrapper_success', {
+        action,
+        game_id: result?.game_id || request.game_id || '',
+        status: result?.status || (result?.ok ? 'ok' : '')
+      })
+    } catch (error) {
+      writeCommandResult(perGameResultPath, {
+        request_id: request.request_id || null,
+        action: request.action || '',
+        ok: false,
+        success: false,
+        error: error.message,
+        code: error.code || null
+      })
+      await log('control_panel_per_game_wrapper_failed', {
+        action: request.action || '',
+        game_id: request.game_id || '',
+        error: error.message
+      })
+    } finally {
+      pluginState.autoAdoptRunning = false
+    }
+    return
+  }
+
+  const requestPath = path.join(getCommandsRoot(), 'adopt-existing-request.json')
+  if (!fs.existsSync(requestPath)) {
+    return
+  }
+
+  let request = {}
+  try {
+    request = JSON.parse(fs.readFileSync(requestPath, 'utf8'))
+  } catch (error) {
+    fs.rmSync(requestPath, { force: true })
+    await log('control_panel_adopt_existing_request_invalid', { path: requestPath, error: error.message })
+    return
+  }
+
+  fs.rmSync(requestPath, { force: true })
+  pluginState.autoAdoptRunning = true
+  try {
+    const maxCount = Number(request.max_count || request.maxCount || 50)
+    const result = await adoptExistingVniteGames({
+      apply: true,
+      payload: { ...request, max_count: Math.max(1, Number.isFinite(maxCount) ? maxCount : 50) }
+    })
+    await pluginState.apiRef.PluginDB.setValue('lastAdoptExistingApply', { ...result, reason: 'control_panel_request' })
+    writeAdoptDiagnostics(result, 'control_panel_request')
+    await log('control_panel_adopt_existing_success', {
+      adopted_count: result.adopted_count,
+      candidate_count: result.candidate_count,
+      remaining_count: result.remaining_count,
+      skipped_count: result.skipped?.length || 0
+    })
+  } catch (error) {
+    writeAdoptDiagnostics({
+      status: 'error',
+      error: error.message,
+      adopted_count: 0,
+      candidate_count: 0,
+      remaining_count: 0,
+      candidates: [],
+      skipped: []
+    }, 'control_panel_request_failed')
+    await log('control_panel_adopt_existing_failed', { error: error.message })
+  } finally {
+    pluginState.autoAdoptRunning = false
+  }
+}
+
+async function runSavePathCommandRequest() {
+  if (pluginState.savePathCommandRunning || !pluginState.apiRef) {
+    return
+  }
+
+  const requestPath = path.join(getCommandsRoot(), 'set-save-path-request.json')
+  if (!fs.existsSync(requestPath)) {
+    return
+  }
+
+  let request = {}
+  try {
+    request = JSON.parse(fs.readFileSync(requestPath, 'utf8'))
+  } catch (error) {
+    fs.rmSync(requestPath, { force: true })
+    await log('save_path_command_request_invalid', { path: requestPath, error: error.message })
+    return
+  }
+
+  fs.rmSync(requestPath, { force: true })
+  pluginState.savePathCommandRunning = true
+  try {
+    const result = await appendVniteSavePath(request)
+    await pluginState.apiRef.PluginDB.setValue('lastSavePathAppend', result)
+    const capability = await probeVniteSaveCapability()
+    await pluginState.apiRef.PluginDB.setValue('lastVniteSaveCapability', capability)
+    writeVniteSavePathDiagnostics(capability)
+    await log('control_panel_save_path_append_success', result)
+  } catch (error) {
+    await pluginState.apiRef.PluginDB.setValue('lastSavePathAppend', {
+      success: false,
+      error: error.message,
+      timestamp_utc: new Date().toISOString()
+    })
+    await log('control_panel_save_path_append_failed', { error: error.message })
+  } finally {
+    pluginState.savePathCommandRunning = false
+  }
+}
+
+module.exports = { scheduleControlCommands }
