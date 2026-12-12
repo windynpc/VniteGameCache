@@ -39,6 +39,7 @@ public sealed partial class CacheManagementService
         var repository = new GameRepository(factory);
         var entries = new FileEntryRepository(factory);
         var store = new CacheStore(factory, translationAssets);
+        var archives = new ArchiveSourceRepository(factory);
         var now = DateTimeOffset.UtcNow;
         var eligible = new List<CacheCleanupCandidate>();
         var locked = new List<LockedCache>();
@@ -47,10 +48,16 @@ public sealed partial class CacheManagementService
         {
             var block = ValidateLruCandidate(game, repository, checkIndex: false);
             var files = block is null ? entries.ListByGame(game.GameId) : [];
-            if (block is null && files.Count == 0) block = "missing_file_index";
+            var archive = archives.GetByGameId(game.GameId);
+            if (block is null && files.Count == 0 && archive is null) block = "missing_file_index";
+            var hasUserData = false;
             if (block is null)
             {
-                try { store.InspectTranslationProtection(game, files); }
+                try
+                {
+                    store.InspectTranslationProtection(game, files);
+                    hasUserData = DetectProtectedUserData(game).Count > 0;
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
                 { block = $"translation_protection_blocked:{error.Message}"; }
             }
@@ -65,17 +72,18 @@ public sealed partial class CacheManagementService
             var temperature = age <= TimeSpan.FromDays(7) ? CacheTemperature.Hot :
                 age <= TimeSpan.FromDays(30) ? CacheTemperature.Warm : CacheTemperature.Cold;
             var stats = DirectoryStats(game.CacheRoot);
-            var sourceBytes = files.Sum(file => (double)Math.Max(0, file.SizeBytes));
-            var estimate = (long)Math.Max(1000, Math.Ceiling(1000 * (sourceBytes / (80 * 1024 * 1024) + files.Count / 400d)));
+            var sourceBytes = archive?.ExpandedBytes ?? files.Sum(file => (double)Math.Max(0, file.SizeBytes));
+            var fileCount = archive?.FileCount ?? files.Count;
+            var estimate = (long)Math.Max(1000, Math.Ceiling(1000 * (sourceBytes / (80 * 1024 * 1024) + fileCount / 400d)));
             var measured = CacheVerifier.ReadFullPrepareDuration(game);
             eligible.Add(new CacheCleanupCandidate(game.GameId, game.DisplayName, game.CacheRoot, game.CacheSizeBytes,
                 game.LastPlayedUtc, requiredReleaseBytes > 0 ? "cleanup_required" : "manual_cleanup_review",
-                Math.Max(0, stats.TotalBytes), DetectProtectedUserData(game).Count > 0)
+                Math.Max(0, stats.TotalBytes), hasUserData)
             {
                 Temperature = temperature,
                 RebuildCostMilliseconds = measured ?? estimate,
                 RebuildCostBasis = measured.HasValue ? RebuildCostBasis.Measured : RebuildCostBasis.Estimated,
-                IndexedFileCount = files.Count
+                IndexedFileCount = fileCount
             });
         }
 
@@ -106,7 +114,15 @@ public sealed partial class CacheManagementService
             if (CacheStaging.HasSiblingLease(game.CacheRoot)) return "active_stage_lease";
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return "stage_lease_unknown"; }
-        if (checkIndex && new FileEntryRepository(factory).ListByGame(game.GameId).Count == 0) return "missing_file_index";
+        var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
+        if (archive is not null)
+        {
+            var file = new FileInfo(archive.ArchivePath);
+            if (!file.Exists || file.Length != archive.ArchiveSizeBytes || file.LastWriteTimeUtc != archive.ArchiveLastWriteUtc.UtcDateTime)
+                return "source_unavailable_or_changed";
+            if (Directory.Exists(game.CacheRoot + ".vgc-archive-previous")) return "archive_replacement_requires_review";
+        }
+        if (checkIndex && archive is null && new FileEntryRepository(factory).ListByGame(game.GameId).Count == 0) return "missing_file_index";
         return null;
     }
 

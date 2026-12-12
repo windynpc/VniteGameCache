@@ -74,6 +74,9 @@ public sealed partial class CacheManagementService(
             return new CacheClearResult("cache_in_use", game.GameId, false, false, [], null);
         }
 
+        using var clearLock = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(game.GameId);
+        if (clearLock is null) return new CacheClearResult("cache_in_use", game.GameId, false, false, [], null);
+
         var detected = DetectUserData(game.CacheRoot, protectConfigFiles).ToList();
         if (new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null &&
             IsSubPathOf(game.WorkingDirectory, game.CacheRoot))
@@ -102,6 +105,8 @@ public sealed partial class CacheManagementService(
             return new CacheClearResult("translation_protection_failed", game.GameId, false, hasPossibleSaveData,
                 [.. detected, error.Message], null);
         }
+        if (Directory.Exists(game.CacheRoot + ".vgc-archive-previous"))
+            return new CacheClearResult("archive_replacement_requires_review", game.GameId, false, false, detected, null);
         var stats = DirectoryStats(game.CacheRoot);
         var quarantineRoot = Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine");
         Directory.CreateDirectory(quarantineRoot);

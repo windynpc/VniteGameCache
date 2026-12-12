@@ -17,7 +17,8 @@ public sealed partial class CacheManagementService
             }
         }
 
-        paths.AddRange(DetectManifestExternalPaths(game));
+        var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
+        paths.AddRange(archive is null ? DetectManifestExternalPaths(game) : TranslationAssets.ArchiveUserData(game, archive));
         return CollapseNestedPaths(paths);
     }
 

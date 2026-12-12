@@ -14,18 +14,19 @@ public static class ArchiveCachePreparer
         string ExecutableRelativePath, long? PrepareDurationMs = null);
 
     public static Task<CacheResult> PrepareAsync(GameRecord game, ArchiveSourceRecord source,
-        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default, Guid? requestId = null) =>
+        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default, Guid? requestId = null, bool rebuild = false) =>
         PrepareWithProgressAsync(game, source, minimumFreeSpaceBytes,
             requestId is { } id ? new ArchiveProgressSnapshot(VgcSettingsStore.ResolveLogRoot(), id) : null,
-            ExtractAsync, cancellationToken);
+            ExtractAsync, cancellationToken, rebuild);
 
     internal static async Task<CacheResult> PrepareWithProgressAsync(GameRecord game, ArchiveSourceRecord source,
         long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
-        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken)
+        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken, bool rebuild = false,
+        Action<string, string>? move = null)
     {
         try
         {
-            var result = await PrepareCoreAsync(game, source, minimumFreeSpaceBytes, progress, extract, cancellationToken);
+            var result = await PrepareCoreAsync(game, source, minimumFreeSpaceBytes, progress, extract, cancellationToken, rebuild, move ?? Directory.Move);
             if (result.Status != CacheResultStatus.CacheAlreadyReady)
             {
                 progress?.Report(result.Status switch
@@ -51,7 +52,7 @@ public static class ArchiveCachePreparer
 
     private static async Task<CacheResult> PrepareCoreAsync(GameRecord game, ArchiveSourceRecord source,
         long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
-        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken)
+        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken, bool rebuild, Action<string, string> move)
     {
         var prepareWatch = Stopwatch.StartNew();
         var cacheRoot = Path.GetFullPath(game.CacheRoot);
@@ -64,8 +65,29 @@ public static class ArchiveCachePreparer
             return Failure(game.GameId, "invalid_archive_cache_path", "Archive cache path is unsafe.");
         }
 
+        var parent = Path.GetDirectoryName(cacheRoot)!;
+        var backup = cacheRoot + ".vgc-archive-previous";
+        var lockFile = TranslationAssets.SafePath(parent, Path.GetFileName(backup) + ".lock");
+        if (lockFile is null || archivePath.Equals(lockFile, StringComparison.OrdinalIgnoreCase) ||
+            IsChildOf(archivePath, backup))
+            return Failure(game.GameId, "invalid_archive_cache_path", "Archive replacement path is unsafe.");
+        if (Directory.Exists(parent) && !CacheStaging.IsUnlinkedDirectory(parent) ||
+            Directory.Exists(cacheRoot) && !CacheStaging.IsUnlinkedDirectory(cacheRoot) ||
+            Directory.Exists(backup) && !CacheStaging.IsUnlinkedDirectory(backup))
+            return Failure(game.GameId, "invalid_archive_cache_path", "Archive cache path contains a link.");
+
+        Directory.CreateDirectory(parent);
+        using var replacementLease = new FileStream(lockFile, FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        if (Directory.Exists(backup))
+        {
+            if (!Directory.Exists(cacheRoot)) Directory.Move(backup, cacheRoot);
+            else if (File.Exists(Path.Combine(cacheRoot, ReadyFileName))) DeletePrevious(backup);
+            else return Failure(game.GameId, "archive_replacement_requires_review", "Previous cache was retained for recovery.");
+        }
+
         var markerPath = Path.Combine(cacheRoot, ReadyFileName);
-        if (File.Exists(markerPath) && File.Exists(executable))
+        if (!rebuild && File.Exists(markerPath) && File.Exists(executable))
         {
             try
             {
@@ -82,7 +104,7 @@ public static class ArchiveCachePreparer
         }
 
         progress?.Report("checking");
-        if (Directory.Exists(cacheRoot) && Directory.EnumerateFileSystemEntries(cacheRoot).Any())
+        if (!rebuild && Directory.Exists(cacheRoot) && Directory.EnumerateFileSystemEntries(cacheRoot).Any())
         {
             return Failure(game.GameId, "archive_cache_requires_review",
                 "An existing cache contains data. Automatic replacement is blocked to protect saves and mods.");
@@ -111,8 +133,6 @@ public static class ArchiveCachePreparer
             return Failure(game.GameId, "insufficient_space", "Not enough free space for staged extraction.");
         }
 
-        var parent = Path.GetDirectoryName(cacheRoot)!;
-        Directory.CreateDirectory(parent);
         var stage = Path.Combine(parent, CacheStaging.ArchivePrefix + Guid.NewGuid().ToString("N"));
         try
         {
@@ -138,7 +158,7 @@ public static class ArchiveCachePreparer
 
             progress?.Report("verifying");
             long actualBytes = 0;
-            var actualFiles = 0;
+            var members = new List<ArchiveCacheMember>();
             var directories = new Stack<string>();
             directories.Push(stage);
             while (directories.Count > 0)
@@ -149,13 +169,14 @@ public static class ArchiveCachePreparer
                     var attributes = File.GetAttributes(path);
                     if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Archive extracted a linked entry.");
                     if ((attributes & FileAttributes.Directory) != 0) { directories.Push(path); continue; }
-                    actualFiles++;
-                    actualBytes = checked(actualBytes + new FileInfo(path).Length);
-                    if (actualFiles > source.FileCount || actualBytes > source.ExpandedBytes)
+                    var file = new FileInfo(path);
+                    members.Add(new(Path.GetRelativePath(stage, path), file.Length, file.LastWriteTimeUtc));
+                    actualBytes = checked(actualBytes + file.Length);
+                    if (members.Count > source.FileCount || actualBytes > source.ExpandedBytes)
                         throw new IOException("Archive extraction exceeded its preview.");
                 }
             }
-            if (actualFiles != source.FileCount || actualBytes != source.ExpandedBytes ||
+            if (members.Count != source.FileCount || actualBytes != source.ExpandedBytes ||
                 !File.Exists(Path.Combine(stage, source.ExecutableRelativePath.Replace('/', Path.DirectorySeparatorChar))))
                 throw new IOException("Extracted files do not match the preview or the selected executable is missing.");
             if (!MatchesSource(archivePath, new ReadyMarker(archivePath, archiveInfo.Length,
@@ -165,20 +186,44 @@ public static class ArchiveCachePreparer
             var marker = new ReadyMarker(archivePath, archiveInfo.Length, archiveInfo.LastWriteTimeUtc,
                 source.ExecutableRelativePath, prepareWatch.ElapsedMilliseconds);
             await File.WriteAllTextAsync(Path.Combine(stage, ReadyFileName), JsonSerializer.Serialize(marker), cancellationToken);
-            if (Directory.Exists(cacheRoot))
+            var stagedGame = game with { CacheRoot = stage };
+            TranslationAssets.CaptureArchiveBaseline(stagedGame, source, members, cancellationToken, preview.MemberFingerprint);
+            var translations = TranslationAssets.Default();
+            if (Directory.Exists(cacheRoot) && Directory.EnumerateFileSystemEntries(cacheRoot).Any())
             {
-                TranslationAssets.Default().Protect(game, [], archiveSource: true);
-                Directory.Delete(cacheRoot);
+                if (!rebuild) throw new IOException("archive_cache_changed_during_extraction");
+                if (TranslationAssets.ReadArchiveFingerprint(game, source) != TranslationAssets.ReadArchiveFingerprint(stagedGame, source))
+                    throw new IOException("archive_rebuild_version_conflict");
+                if (TranslationAssets.ArchiveUserData(game, source).Any(path => !TranslationAssets.IsTranslationMember(path)))
+                    throw new IOException("archive_rebuild_requires_user_data_review");
+                translations.Protect(game, [], archiveSource: true, archive: source,
+                    sideRoot: Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT"),
+                    sourceRoots: [source.ArchivePath]);
             }
-            Directory.Move(stage, cacheRoot);
+
+            var notice = translations.Restore(stagedGame, [], sourceArchive: source);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Directory.Exists(cacheRoot)) move(cacheRoot, backup);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                move(stage, cacheRoot);
+            }
+            catch
+            {
+                if (Directory.Exists(backup) && !Directory.Exists(cacheRoot)) Directory.Move(backup, cacheRoot);
+                throw;
+            }
+
+            DeletePrevious(backup);
             return new CacheResult(CacheResultStatus.Success, game.GameId, false, null, null,
-                null, null, executable, Path.GetDirectoryName(executable));
+                null, null, executable, Path.GetDirectoryName(executable)) { TranslationNotice = notice };
         }
         catch (OperationCanceledException)
         {
             return Failure(game.GameId, "cancelled", "Archive extraction was cancelled.", CacheResultStatus.Cancelled);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OverflowException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OverflowException or JsonException or ArgumentException)
         {
             return Failure(game.GameId, "archive_extraction_failed", error.Message);
         }
@@ -192,6 +237,16 @@ public static class ArchiveCachePreparer
             {
                 Console.Error.WriteLine($"Archive staging cleanup deferred: {error.Message}");
             }
+        }
+    }
+
+    private static void DeletePrevious(string backup)
+    {
+        if (!Directory.Exists(backup)) return;
+        try { Directory.Delete(backup, recursive: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"Previous archive cache retained: {error.Message}");
         }
     }
 

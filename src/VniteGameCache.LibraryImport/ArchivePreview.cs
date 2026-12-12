@@ -11,7 +11,10 @@ public sealed record ArchivePreviewResult(
     long ExpandedBytes,
     int FileCount,
     IReadOnlyList<string> ExecutableCandidates,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    public string? MemberFingerprint { get; init; }
+}
 
 public static class ArchivePreview
 {
@@ -114,6 +117,7 @@ public static class ArchivePreview
         long expandedBytes = 0;
         var fileCount = 0;
         var executables = new List<string>();
+        var descriptors = new List<string[]>();
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var unsafeEntry = false;
         var encrypted = false;
@@ -131,6 +135,7 @@ public static class ArchivePreview
             if (fields.GetValueOrDefault("Folder") == "+") { fields.Clear(); return; }
             files?.Add(member);
             fileCount++;
+            descriptors.Add([member.Replace((char)92, '/'), fields.GetValueOrDefault("Size") ?? "", fields.GetValueOrDefault("CRC") ?? ""]);
             if (fields.GetValueOrDefault("Encrypted") == "+") encrypted = true;
             if (long.TryParse(fields.GetValueOrDefault("Size"), out var size) && size >= 0)
             {
@@ -156,7 +161,11 @@ public static class ArchivePreview
         if (executables.Count == 0) warnings.Add("No executable candidate found.");
         if (executables.Count > 1) warnings.Add("Multiple executable candidates require confirmation.");
         return new ArchivePreviewResult(archivePath, !unsafeEntry && !encrypted && !linkedEntry && fileCount > 0,
-            expandedBytes, fileCount, executables, warnings);
+            expandedBytes, fileCount, executables, warnings)
+        {
+            MemberFingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(descriptors.OrderBy(entry => entry[0], StringComparer.Ordinal))))
+        };
     }
 
     private static bool IsSafeMemberPath(string member)

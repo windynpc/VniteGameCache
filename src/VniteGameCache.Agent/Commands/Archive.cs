@@ -122,6 +122,8 @@ public static partial class AgentProgram
                         WorkingDirectory = Path.GetDirectoryName(newExecutable)!,
                         WorkingDirectoryRelativePath = Path.GetRelativePath(existing.CacheRoot, Path.GetDirectoryName(newExecutable)!).Replace('\\', '/'),
                         CacheStatus = CacheStatus.NotCached,
+                        SourceRevision = checked(existing.SourceRevision + 1),
+                        CacheRevision = 0,
                         CacheSizeBytes = 0
                     });
                 }

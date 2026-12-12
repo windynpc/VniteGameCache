@@ -12,18 +12,20 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
 
     public void ProtectTranslations(GameRecord game, IReadOnlyList<FileEntryRecord>? index = null)
     {
+        var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
         var sideRoot = Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT");
         Translations.Protect(game, index ?? GetFiles(game.GameId),
-            new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null, sideRoot,
-            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray());
+            archive is not null, sideRoot,
+            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray(), archive);
     }
 
     internal void InspectTranslationProtection(GameRecord game, IReadOnlyList<FileEntryRecord> index)
     {
+        var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
         var sideRoot = Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT");
         _ = Translations.InspectProtection(game, index,
-            new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null, sideRoot,
-            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray());
+            archive is not null, sideRoot,
+            string.IsNullOrWhiteSpace(sideRoot) ? null : new GameRepository(factory).List().Select(item => item.SourceRoot).ToArray(), archive);
     }
 
     public string? RestoreTranslations(GameRecord game, IReadOnlyList<FileEntryRecord> index) =>

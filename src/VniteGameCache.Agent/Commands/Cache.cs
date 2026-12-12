@@ -1,6 +1,7 @@
 using VniteGameCache.Caching;
 using VniteGameCache.Contracts;
 using VniteGameCache.LibraryImport;
+using VniteGameCache.Persistence;
 
 namespace VniteGameCache.Agent;
 
@@ -51,6 +52,28 @@ public static partial class AgentProgram
     {
         var gameId = RequireOption(args, "--game-id");
         var factory = OpenFactory(args);
+        var games = new GameRepository(factory);
+        if (new ArchiveSourceRepository(factory).GetByGameId(gameId) is { } source && games.GetById(gameId) is { } game)
+        {
+            using var gameLock = RuntimeGameLock.TryAcquire(gameId);
+            if (gameLock is null || game.PendingManualSaveBackup || game.ContainsPossibleSaveData ||
+                game.CacheStatus is CacheStatus.Running or CacheStatus.Checking or CacheStatus.Copying or
+                    CacheStatus.Verifying or CacheStatus.Conflict or CacheStatus.PendingSaveSync)
+            {
+                await WriteJsonAsync(new CacheClearResult("archive_rebuild_requires_review", gameId, false, false, [], null));
+                return 20;
+            }
+
+            var rebuilt = await ArchiveCachePreparer.PrepareAsync(game, source, ReadMinimumFreeSpace(args), rebuild: true);
+            var success = rebuilt.Status == CacheResultStatus.Success;
+            if (success)
+                games.Update(game with { CacheStatus = CacheStatus.Ready, CacheRevision = game.SourceRevision,
+                    CacheSizeBytes = source.ExpandedBytes, LastCacheRefreshUtc = DateTimeOffset.UtcNow });
+            await WriteJsonAsync(new CacheClearResult(success ? "rebuilt" : $"rebuild_failed:{rebuilt.ErrorCode}",
+                gameId, success, false, rebuilt.ErrorMessage is { } reason ? [reason] : [], null)
+                { TranslationNotice = rebuilt.TranslationNotice });
+            return success ? 0 : 20;
+        }
         var result = await CreateCacheManagementService(factory, ReadMinimumFreeSpace(args)).CleanRebuildAsync(gameId);
         await WriteJsonAsync(result);
         return result.Cleared ? 0 : 20;

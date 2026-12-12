@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using VniteGameCache.Agent;
 using VniteGameCache.Caching;
@@ -9,6 +10,57 @@ namespace VniteGameCache.Agent.Tests;
 
 public sealed class ArchiveCacheTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Archive_replacement_rolls_back_and_recovers_interrupted_rename(bool cancel)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vgc-replace-" + Guid.NewGuid().ToString("N"));
+        var cache = Path.Combine(root, "cache", "game");
+        Directory.CreateDirectory(Path.Combine(root, "source"));
+        var archive = Path.Combine(root, "source", "sample.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        using (var output = new StreamWriter(zip.CreateEntry("Game.exe").Open())) output.Write("body");
+        var game = new GameRecord { GameId = Guid.NewGuid().ToString(), CacheRoot = cache,
+            SourceRoot = Path.GetDirectoryName(archive)!, DisplayName = "test", WorkingDirectory = cache,
+            ExecutablePath = Path.Combine(cache, "Game.exe") };
+        var info = new FileInfo(archive);
+        var source = new ArchiveSourceRecord { GameId = game.GameId, ArchivePath = archive, ExecutableRelativePath = "Game.exe",
+            ArchiveSizeBytes = info.Length, ArchiveLastWriteUtc = info.LastWriteTimeUtc, FileCount = 1, ExpandedBytes = 4 };
+        using var cancellation = new CancellationTokenSource();
+        Task Extract(ProcessStartInfo start, Action<int?> report, CancellationToken token)
+        {
+            var destination = start.ArgumentList.Single(arg => arg.StartsWith("-o", StringComparison.Ordinal))[2..];
+            File.WriteAllText(Path.Combine(destination, "Game.exe"), "body");
+            return Task.CompletedTask;
+        }
+
+        try
+        {
+            Assert.Equal(CacheResultStatus.Success,
+                (await ArchiveCachePreparer.PrepareWithProgressAsync(game, source, 0, null, Extract, default)).Status);
+            var marker = File.ReadAllText(Path.Combine(cache, ".vgc-archive-ready.json"));
+            var previous = cache + ".vgc-archive-previous";
+            var result = await ArchiveCachePreparer.PrepareWithProgressAsync(game, source, 0, null, Extract,
+                cancellation.Token, rebuild: true, move: (from, to) =>
+                {
+                    if (to == cache) throw new IOException("injected final rename failure");
+                    Directory.Move(from, to);
+                    if (cancel) cancellation.Cancel();
+                });
+            Assert.Equal(cancel ? CacheResultStatus.Cancelled : CacheResultStatus.VerificationFailed, result.Status);
+            Assert.Equal(marker, File.ReadAllText(Path.Combine(cache, ".vgc-archive-ready.json")));
+            Assert.False(Directory.Exists(previous));
+
+            Directory.Move(cache, previous);
+            Assert.Equal(CacheResultStatus.CacheAlreadyReady,
+                (await ArchiveCachePreparer.PrepareWithProgressAsync(game, source, 0, null, Extract, default)).Status);
+            Assert.False(Directory.Exists(previous));
+            Assert.Equal(marker, File.ReadAllText(Path.Combine(cache, ".vgc-archive-ready.json")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task Archive_update_requires_empty_cache_and_reuses_game_id()
     {

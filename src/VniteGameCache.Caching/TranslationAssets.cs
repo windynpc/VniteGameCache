@@ -10,7 +10,7 @@ public sealed record TranslationAsset(string RelativePath, string Sha256, long S
 public sealed record TranslationAssetManifest(string GameId, string SourceFingerprint, long SourceRevision, DateTimeOffset ArchivedUtc,
     IReadOnlyList<TranslationAsset> Assets);
 
-public sealed class TranslationAssets(string root)
+public sealed partial class TranslationAssets(string root)
 {
     private static readonly string[] Names = ["ManualTransFile.json", "TrsData.bin", "MTool挂载翻译.txt"];
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
@@ -18,11 +18,12 @@ public sealed class TranslationAssets(string root)
         Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "translation-assets"));
 
     public void Protect(GameRecord game, IReadOnlyList<FileEntryRecord> index, bool archiveSource = false,
-        string? sideRoot = null, IReadOnlyList<string>? sourceRoots = null)
+        string? sideRoot = null, IReadOnlyList<string>? sourceRoots = null, ArchiveSourceRecord? archive = null)
     {
-        var changed = InspectProtection(game, index, archiveSource, sideRoot: null, sourceRoots);
+        var changed = InspectProtection(game, index, archiveSource, sideRoot: null, sourceRoots, archive);
         if (changed.Count == 0) return;
-        var version = Fingerprint(game, index);
+        var version = archive is null ? Fingerprint(game, index) : ReadArchiveFingerprint(game, archive)
+            ?? throw new IOException("translation_source_baseline_unavailable");
         var manifest = new TranslationAssetManifest(game.GameId, version, game.SourceRevision, DateTimeOffset.UtcNow, changed);
         var gameRoot = GameRoot(root, game.GameId);
         var existing = ReadLatest(gameRoot);
@@ -40,25 +41,34 @@ public sealed class TranslationAssets(string root)
     }
 
     internal IReadOnlyList<TranslationAsset> InspectProtection(GameRecord game, IReadOnlyList<FileEntryRecord> index,
-        bool archiveSource, string? sideRoot, IReadOnlyList<string>? sourceRoots)
+        bool archiveSource, string? sideRoot, IReadOnlyList<string>? sourceRoots, ArchiveSourceRecord? archive = null)
     {
-        var candidates = CandidatePaths(game).Where(relative => SafePath(game.CacheRoot, relative) is { } path &&
-            File.Exists(path)).ToArray();
+        var baseline = archive is null ? null : ReadBaseline(game, archive);
+        if (archive is not null && baseline is null)
+            throw new IOException("translation_source_baseline_unavailable");
+        var candidates = (archive is null ? CandidatePaths(game) : ArchiveTranslationPaths(game)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(relative => (Relative: relative, Path: SafePath(game.CacheRoot, relative)))
+            .Where(item => (item.Path ?? (baseline is null ? null : throw new IOException("translation_cache_link"))) is { } path && File.Exists(path)).ToArray();
         if (candidates.Length == 0) return [];
-        if (archiveSource || !Directory.Exists(game.SourceRoot))
+        if (baseline is null && (archiveSource || !Directory.Exists(game.SourceRoot)))
             throw new IOException("translation_source_baseline_unavailable");
 
         var changed = new List<TranslationAsset>();
-        foreach (var relative in candidates)
+        foreach (var (relative, cached) in candidates)
         {
-            var source = SafePath(game.SourceRoot, relative) ?? throw new IOException("translation_source_link");
-            var cached = SafePath(game.CacheRoot, relative) ?? throw new IOException("translation_cache_changed");
-            var hash = Hash(cached);
-            if (File.Exists(source) && Hash(source) == hash) continue;
-            changed.Add(new TranslationAsset(relative, hash, new FileInfo(cached).Length));
+            var hash = Hash(cached!);
+            var size = new FileInfo(cached!).Length;
+            if (baseline is null)
+            {
+                var source = SafePath(game.SourceRoot, relative) ?? throw new IOException("translation_source_link");
+                if (File.Exists(source) && Hash(source) == hash) continue;
+            }
+            else if (baseline.TryGetValue(NormalizeMember(relative), out var original) &&
+                     original.OriginalSize == size && original.OriginalSHA256 == hash) continue;
+            changed.Add(new TranslationAsset(relative, hash, size));
         }
         if (changed.Count == 0) return [];
-        if (index.Count == 0 || game.CacheRevision != game.SourceRevision)
+        if (baseline is null && (index.Count == 0 || game.CacheRevision != game.SourceRevision))
             throw new IOException("translation_source_version_unavailable");
 
         var gameRoot = GameRoot(root, game.GameId);
@@ -79,37 +89,50 @@ public sealed class TranslationAssets(string root)
         return GameRoot(Path.Combine(sideRoot, "vgc-translation-assets"), game.GameId);
     }
 
-    public string? Restore(GameRecord game, IReadOnlyList<FileEntryRecord> index, Func<bool>? sourceMatchesIndex = null)
+    public string? Restore(GameRecord game, IReadOnlyList<FileEntryRecord> index, Func<bool>? sourceMatchesIndex = null, ArchiveSourceRecord? sourceArchive = null)
     {
         try
         {
             var archive = ReadLatest(GameRoot(root, game.GameId));
             if (archive is null) return null;
             var (directory, manifest) = archive.Value;
-            if (manifest.GameId != game.GameId || index.Count == 0 ||
-                manifest.SourceFingerprint != Fingerprint(game, index))
+            var baseline = sourceArchive is null ? null : ReadBaseline(game, sourceArchive);
+            if (manifest.GameId != game.GameId ||
+                (sourceArchive is null ? index.Count == 0 || manifest.SourceFingerprint != Fingerprint(game, index)
+                    : baseline is null || manifest.SourceFingerprint != ReadArchiveFingerprint(game, sourceArchive)))
                 return "译文资产版本冲突，已保留归档";
             if (sourceMatchesIndex?.Invoke() == false)
                 return "译文资产来源版本未通过复核，已保留归档";
             if (!Verified(directory, manifest.Assets))
                 return "译文资产校验失败，已保留归档";
 
-            var missing = new List<(TranslationAsset Asset, string Target)>();
+            var missing = new List<(TranslationAsset Asset, string Target, string? ExpectedHash)>();
             foreach (var asset in manifest.Assets)
             {
                 var target = SafePath(game.CacheRoot, asset.RelativePath);
-                if (target is null || Directory.Exists(target) || (File.Exists(target) && Hash(target) != asset.Sha256))
+                if (target is null || Directory.Exists(target))
                     return "译文资产目标冲突，已保留归档";
-                if (!File.Exists(target)) missing.Add((asset, target));
+                var current = File.Exists(target) ? Hash(target) : null;
+                if (current == asset.Sha256) continue;
+                if (current is not null && (baseline is null ||
+                    !baseline.TryGetValue(NormalizeMember(asset.RelativePath), out var original) ||
+                    current != original.OriginalSHA256 || new FileInfo(target).Length != original.OriginalSize))
+                    return "译文资产目标冲突，已保留归档";
+                missing.Add((asset, target, current));
             }
-            foreach (var (asset, target) in missing)
+            foreach (var (asset, target, expected) in missing)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 var stage = target + "." + Guid.NewGuid().ToString("N") + ".vgc-translation-tmp";
                 try
                 {
                     CopyVerified(Path.Combine(directory, "files", asset.RelativePath), stage, asset);
-                    File.Move(stage, target, overwrite: false);
+                    if (expected is null) File.Move(stage, target, overwrite: false);
+                    else
+                    {
+                        if (Hash(target) != expected) return "译文资产目标冲突，已保留归档";
+                        File.Replace(stage, target, null);
+                    }
                 }
                 finally { File.Delete(stage); }
             }
@@ -134,14 +157,30 @@ public sealed class TranslationAssets(string root)
         }
     }
 
-    internal static HashSet<string> ManagedPaths(GameRecord game) =>
-        CandidatePaths(game).Select(relative => SafePath(game.CacheRoot, relative)).OfType<string>()
+    internal static HashSet<string> ManagedPaths(GameRecord game, bool archive = false) =>
+        (archive ? ArchiveTranslationPaths(game) : CandidatePaths(game)).Select(relative => SafePath(game.CacheRoot, relative)).OfType<string>()
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> ArchiveTranslationPaths(GameRecord game)
+    {
+        var pending = new Stack<string>();
+        pending.Push(game.CacheRoot);
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.ReparsePoint) != 0) throw new IOException("archive_cache_link");
+                if ((attrs & FileAttributes.Directory) != 0) pending.Push(path);
+                else if (IsTranslationMember(path)) yield return Path.GetRelativePath(game.CacheRoot, path);
+            }
+        }
+    }
 
     private static IEnumerable<string> CandidatePaths(GameRecord game)
     {
-        var working = Path.IsPathFullyQualified(game.WorkingDirectory)
-            ? Path.GetRelativePath(game.SourceRoot, game.WorkingDirectory) : ".";
+        var working = game.WorkingDirectoryRelativePath ?? (Path.IsPathFullyQualified(game.WorkingDirectory)
+            ? Path.GetRelativePath(game.SourceRoot, game.WorkingDirectory) : ".");
         foreach (var name in Names)
         {
             yield return name;
@@ -219,7 +258,7 @@ public sealed class TranslationAssets(string root)
         path.Replace('\\', '/').Split('/').All(part => part.Length > 0 && part is not "." and not ".." &&
             !part.EndsWith('.') && !part.EndsWith(' '));
 
-    private static string? SafePath(string rootPath, string relative)
+    public static string? SafePath(string rootPath, string relative)
     {
         if (!Path.IsPathFullyQualified(rootPath) || !SafeRelative(relative)) return null;
         var candidate = Path.GetFullPath(relative, rootPath);
@@ -231,7 +270,7 @@ public sealed class TranslationAssets(string root)
         return candidate;
     }
 
-    private static void EnsureOutside(string path, IEnumerable<string> protectedRoots)
+    internal static void EnsureOutside(string path, IEnumerable<string> protectedRoots)
     {
         if (!Path.IsPathFullyQualified(path) || SafePath(path, "probe") is null)
             throw new IOException("translation_backup_path_unsafe");
@@ -265,7 +304,7 @@ public sealed class TranslationAssets(string root)
     [System.Runtime.InteropServices.DllImport("mpr.dll", EntryPoint = "WNetGetConnectionW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int WNetGetConnection(string drive, StringBuilder path, ref int length);
 
-    private static string Hash(string path)
+    internal static string Hash(string path)
     {
         using var stream = File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(stream));

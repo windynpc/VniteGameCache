@@ -82,7 +82,7 @@ public sealed partial class CacheManagementService
             {
                 new CacheStore(factory, translationAssets).ProtectTranslations(game);
                 var cacheStats = DirectoryStats(game.CacheRoot);
-                var translationPaths = TranslationAssets.ManagedPaths(game);
+                var translationPaths = TranslationAssets.ManagedPaths(game, new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null);
                 var protectedPaths = DetectProtectedUserData(game).Where(path => !translationPaths.Contains(path)).ToArray();
                 var protectedRoot = protectedPaths.Length == 0
                     ? null
