@@ -35,11 +35,73 @@ if ($null -eq $dotnetCommand) {
     }
 }
 
-New-Item -ItemType Directory -Path $VnitePluginRoot -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $pluginSource 'index.js') -Destination $VnitePluginRoot -Force
-Copy-Item -LiteralPath (Join-Path $pluginSource 'per-game-wrapper-migration.js') -Destination $VnitePluginRoot -Force
-Copy-Item -LiteralPath (Join-Path $pluginSource 'package.json') -Destination $VnitePluginRoot -Force
-Copy-Item -LiteralPath (Join-Path $pluginSource 'manifest.json') -Destination $VnitePluginRoot -Force
+# Only replace plugin-owned files. Keep host data and unrelated files in place.
+$root = [IO.Path]::GetFullPath($VnitePluginRoot).TrimEnd('\')
+if (!$root -or $root -eq [IO.Path]::GetPathRoot($root).TrimEnd('\') -or $root -eq $pluginSource) {
+    throw 'Invalid plugin installation directory'
+}
+$expected = @{}
+foreach ($line in Get-Content -LiteralPath (Join-Path $packageRoot 'SHA256SUMS.txt') -Encoding UTF8) {
+    if ($line -notmatch '^([a-f0-9]{64})  plugin/(.+)$') { continue }
+    $hash = $Matches[1]
+    $name = $Matches[2]
+    if ($name -notmatch '^(index\.js|per-game-wrapper-migration\.js|package\.json|manifest\.json|lib/([a-z0-9_-]+/)*[a-z0-9_.-]+\.js)$' -or $expected.ContainsKey($name)) {
+        throw "Unexpected plugin entry: $name"
+    }
+    $expected[$name] = $hash
+}
+foreach ($name in @('index.js','per-game-wrapper-migration.js','package.json','manifest.json')) {
+    if (!$expected.ContainsKey($name)) { throw "Missing plugin checksum: $name" }
+}
+function Assert-PluginFiles([string]$Directory) {
+    foreach ($name in $expected.Keys) {
+        if ((Get-FileHash -LiteralPath (Join-Path $Directory $name) -Algorithm SHA256).Hash -ne $expected[$name]) {
+            throw "Plugin checksum mismatch: $name"
+        }
+    }
+}
+Assert-PluginFiles $pluginSource
+$parent = Split-Path -Parent $root
+$stage = Join-Path $parent ('.vgc-stage-' + [guid]::NewGuid().ToString('N'))
+$backup = "$stage.previous"
+$existing = Test-Path -LiteralPath $root
+if ($existing) {
+    $item = Get-Item -LiteralPath $root -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unsafe plugin installation directory'
+    }
+    if (@(Get-ChildItem -LiteralPath $root -Recurse -Force -Attributes ReparsePoint).Count) {
+        throw 'Plugin directory contains links'
+    }
+}
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+try {
+    if ($existing) {
+        foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force) {
+            $name = $file.FullName.Substring($root.Length + 1).Replace('\','/')
+            if ($expected.ContainsKey($name) -or $name -match '^lib/.+\.js$') { continue }
+            $target = Join-Path $stage $name
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+        }
+    }
+    foreach ($name in $expected.Keys) {
+        $target = Join-Path $stage $name
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $pluginSource $name) -Destination $target
+    }
+    Assert-PluginFiles $stage
+    if ($existing) { [IO.Directory]::Move($root, $backup) }
+    try {
+        [IO.Directory]::Move($stage, $root)
+    } catch {
+        if ($existing) { [IO.Directory]::Move($backup, $root) }
+        throw
+    }
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+if ($existing) { Remove-Item -LiteralPath $backup -Recurse -Force }
 
 Write-Host ''
 Write-Host 'Vnite 游戏缓存插件已安装或更新。' -ForegroundColor Green

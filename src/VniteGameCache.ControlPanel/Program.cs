@@ -5251,16 +5251,15 @@ internal sealed partial class MainForm : Form
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "vnite", "app", "plugins", "vnite-game-cache");
         var packageRoot = Path.Combine(projectRoot, "dist", "current", "plugin");
-        var names = new[] { "index.js", "manifest.json", "package.json" };
+        var buildId = "未知";
         string packageState;
         try
         {
-            packageState = names.All(name => File.Exists(Path.Combine(packageRoot, name)))
-                ? names.All(name => File.Exists(Path.Combine(installedRoot, name)) &&
-                    FileHashesMatch(Path.Combine(packageRoot, name), Path.Combine(installedRoot, name)))
-                    ? "与 dist/current 一致"
-                    : "与 dist/current 不一致"
-                : "未找到可比对的 dist/current 插件包";
+            var installed = PluginFingerprint(installedRoot);
+            var packaged = PluginFingerprint(packageRoot);
+            if (installed is not null) buildId = installed[..8];
+            packageState = packaged is null ? "未找到可比对的 dist/current 插件包"
+                : installed == packaged ? "与 dist/current 一致" : "与 dist/current 不一致";
         }
         catch (IOException)
         {
@@ -5271,29 +5270,30 @@ internal sealed partial class MainForm : Form
             packageState = "文件校验失败";
         }
 
-        var buildId = "未知";
-        try
-        {
-            var entry = Path.Combine(installedRoot, "index.js");
-            if (File.Exists(entry))
-            {
-                using var stream = File.OpenRead(entry);
-                buildId = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream))[..8];
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-
         var vniteRunning = Process.GetProcessesByName("Vnite").Length > 0;
         return $"已安装 {installedVersion}（插件指纹 {buildId}）；安装文件{packageState}；Vnite {(vniteRunning ? "运行中，当前进程加载版本未验证" : "未运行，启动后才会加载插件")}；维护模式 {(IsMaintenanceModeEnabled() ? "已开启" : "关闭")}";
     }
 
-    private static bool FileHashesMatch(string first, string second)
+    private static string? PluginFingerprint(string root)
     {
-        using var firstStream = File.OpenRead(first);
-        using var secondStream = File.OpenRead(second);
-        return System.Security.Cryptography.SHA256.HashData(firstStream)
-            .SequenceEqual(System.Security.Cryptography.SHA256.HashData(secondStream));
+        var files = new List<string> { "index.js", "manifest.json", "package.json", "per-game-wrapper-migration.js" };
+        if (files.Any(name => !File.Exists(Path.Combine(root, name)))) return null;
+        var lib = Path.Combine(root, "lib");
+        if (Directory.Exists(lib))
+        {
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = false,
+                AttributesToSkip = FileAttributes.ReparsePoint };
+            files.AddRange(Directory.EnumerateFiles(lib, "*.js", options).Select(file => Path.GetRelativePath(root, file)));
+        }
+
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        foreach (var name in files.Order(StringComparer.Ordinal))
+        {
+            hash.AppendData(System.Text.Encoding.UTF8.GetBytes(name.Replace('\\', '/') + "\0"));
+            using var stream = File.OpenRead(Path.Combine(root, name));
+            hash.AppendData(System.Security.Cryptography.SHA256.HashData(stream));
+        }
+        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private static string? GetString(JsonElement element, string name)

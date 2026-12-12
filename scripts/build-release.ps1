@@ -146,9 +146,19 @@ try {
             Remove-Item -Recurse -Force
     }
 
-    Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\index.js' -Destination $pluginRoot
-    Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\per-game-wrapper-migration.js' -Destination $pluginRoot
-    Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\package.json' -Destination $pluginRoot
+    $pluginSource = Join-Path $repoRoot 'src\VniteGameCache.Plugin'
+    foreach ($name in @('index.js', 'per-game-wrapper-migration.js', 'package.json')) {
+        Copy-Item -LiteralPath (Join-Path $pluginSource $name) -Destination $pluginRoot
+    }
+    $modules = Join-Path $pluginSource 'lib'
+    if (Test-Path -LiteralPath $modules) {
+        foreach ($file in Get-ChildItem -LiteralPath $modules -File -Recurse -Filter '*.js') {
+            $relative = $file.FullName.Substring($pluginSource.Length + 1)
+            $target = Join-Path $pluginRoot $relative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $target
+        }
+    }
     Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\package.json' -Destination (Join-Path $pluginRoot 'manifest.json')
     Copy-Item -LiteralPath 'scripts\install-vnite-plugin.ps1' -Destination $scriptRoot
     Copy-Item -LiteralPath 'packaging\README.zh-CN.md' -Destination $packageRoot
