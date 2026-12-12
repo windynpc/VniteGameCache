@@ -194,6 +194,7 @@ internal sealed partial class MainForm
         {
             AddMenuItem("验证缓存", DiagnoseSelectedGame);
             AddMenuItem("刷新缓存", PrepareSelectedGameCache);
+            AddMenuItem("发送到 ZScripter", SendSelectedToZScripter);
             AddMenuItem("清除缓存", ClearSelectedCache);
         }
         AddMenuItem("诊断", DiagnoseSelectedGame);

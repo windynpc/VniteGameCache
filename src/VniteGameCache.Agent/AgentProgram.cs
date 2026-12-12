@@ -10,6 +10,8 @@ public static partial class AgentProgram
     public static async Task<int> MainAsync(string[] args)
     {
         if (args.Length >= 2 && args[0] == "playnite") return PlayniteCommand(args);
+        if (args.Length > 0 && args[0] is "zscripter-export" or "zscripter-export-preview")
+            return await ZScripterExportCliAsync(args);
 
         if (args.Length > 0 && args[0].Equals("save-radar-worker", StringComparison.OrdinalIgnoreCase))
         {
