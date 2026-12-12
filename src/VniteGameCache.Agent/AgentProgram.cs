@@ -444,6 +444,24 @@ public static class AgentProgram
         }
 
         using var cancellation = new CancellationTokenSource();
+        var interactive = args.Any(arg => arg.Equals("--cancel-stdin", StringComparison.OrdinalIgnoreCase));
+        using var gameLock = interactive ? RuntimeGameLock.TryAcquire(gameId) : null;
+        if (interactive && gameLock is null)
+        {
+            await Console.Error.WriteLineAsync("Game is already in use.");
+            return 20;
+        }
+        if (interactive)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (await Console.In.ReadLineAsync() == Protocol.CancelPreparation) cancellation.Cancel();
+                }
+                catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+            });
+        }
         Console.CancelKeyPress += (_, eventArgs) =>
         {
             eventArgs.Cancel = true;
@@ -474,9 +492,20 @@ public static class AgentProgram
             : ReadMinimumFreeSpace();
         var game = new GameRepository(factory).GetById(gameId);
         var archiveSource = game is null ? null : new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
+        if (interactive && game is { ManagementIntent: not ManagementIntent.Managed })
+        {
+            await Console.Error.WriteLineAsync("Game is no longer managed.");
+            return 20;
+        }
+        if (interactive && game?.CacheStatus is CacheStatus.Running or CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying)
+        {
+            await Console.Error.WriteLineAsync("Game cache is already in use.");
+            return 20;
+        }
         if (game is not null)
         {
             var indexError = archiveSource is null ? EnsureFreshIndexForPrepareLaunch(factory, game, cancellation.Token) : null;
+            if (cancellation.IsCancellationRequested) return 50;
             if (indexError is not null)
             {
                 await Console.Error.WriteLineAsync(indexError.Value.Message);

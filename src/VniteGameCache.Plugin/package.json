@@ -245,51 +245,6 @@
         "inputType": "text",
         "placeholder": "D:\\VniteGameCache\\SaveBackups"
       }
-    },
-    {
-      "id": "testExecutablePath",
-      "title": "测试程序路径",
-      "default": "",
-      "description": "用于链路验证的 TestGame.exe 路径。",
-      "type": "file",
-      "controlOptions": {
-        "controlType": "fileinput",
-        "placeholder": "选择 TestGame"
-      }
-    },
-    {
-      "id": "testWorkingDirectory",
-      "title": "测试工作目录",
-      "default": "",
-      "description": "传给 Wrapper 的测试工作目录。",
-      "type": "string",
-      "controlOptions": {
-        "controlType": "input",
-        "inputType": "text",
-        "placeholder": "C:\\Temp"
-      }
-    },
-    {
-      "id": "testArgumentsRaw",
-      "title": "测试参数",
-      "default": "--sleep-ms 700 --message \"hello from Vnite\"",
-      "description": "用于 TestGame 链路验证的参数。",
-      "type": "string",
-      "controlOptions": {
-        "controlType": "input",
-        "inputType": "text",
-        "placeholder": "--sleep-ms 700 --message \"hello\""
-      }
-    },
-    {
-      "id": "autoRunValidationOnActivate",
-      "title": "插件启用后自动验证",
-      "default": false,
-      "description": "Vnite 启用插件时自动运行一次测试链路。日常使用建议关闭。",
-      "type": "boolean",
-      "controlOptions": {
-        "controlType": "switch"
-      }
     }
   ],
   "scripts": {

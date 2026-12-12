@@ -332,6 +332,10 @@ async function runTransactionAndPluginTests(root, binV1, binV2) {
       ['agentStubPath', path.join(binV1, 'VniteGameCache.Agent.exe')],
       ['launcherShortcutRoot', pluginShortcutRoot],
       ['autoAdoptExistingOnActivate', false],
+      ['autoRunValidationOnActivate', true],
+      ['testExecutablePath', 'fixture.exe'],
+      ['testWorkingDirectory', binV1],
+      ['testArgumentsRaw', '--sleep-ms 1'],
       ['existingVniteAdoptRoots', 'D:\\Games']
     ])
     const gameDocs = {
@@ -366,10 +370,14 @@ async function runTransactionAndPluginTests(root, binV1, binV2) {
     ])
 
     const ipcHandlers = new Map()
+    const keysRead = new Set()
     const eventBus = new EventEmitter()
     const mockApi = {
       PluginDB: {
-        getValue: async (k, fallback) => (pluginStore.has(k) ? pluginStore.get(k) : fallback),
+        getValue: async (k, fallback) => {
+          keysRead.add(k)
+          return pluginStore.has(k) ? pluginStore.get(k) : fallback
+        },
         setValue: async (k, v) => {
           if (v === null || v === undefined) pluginStore.delete(k)
           else pluginStore.set(k, JSON.parse(JSON.stringify(v)))
@@ -398,6 +406,27 @@ async function runTransactionAndPluginTests(root, binV1, binV2) {
     }
 
     await plugin.activate(mockApi)
+    const hidden = ['testExecutablePath', 'testWorkingDirectory', 'testArgumentsRaw', 'autoRunValidationOnActivate']
+    const configuration = require('../src/VniteGameCache.Plugin/package.json').configuration
+    assert(hidden.every(key => !configuration.some(setting => setting.id === key)))
+    assert.strictEqual(pluginStore.get('autoRunValidationOnActivate'), false)
+    const validation = ipcHandlers.get('vgc:test-launch')
+    assert.strictEqual(typeof validation, 'function')
+    const requestId = require('crypto').randomUUID()
+    const requestPath = path.join(os.tmpdir(), 'vgc-launch-' + requestId + '.json')
+    try {
+      await assert.rejects(() => validation(null, {
+        wrapper_launcher_path: path.join(root, 'missing-validation-wrapper.exe'),
+        request_id: requestId
+      }), /ENOENT/)
+      assert(hidden.every(key => keysRead.has(key)))
+      const request = JSON.parse(fs.readFileSync(requestPath, 'utf8'))
+      assert.strictEqual(request.executable_path, 'fixture.exe')
+      assert.strictEqual(request.working_directory, binV1)
+      assert.deepStrictEqual(request.arguments, ['--sleep-ms', '1'])
+    } finally {
+      fs.rmSync(requestPath, { force: true })
+    }
     assert(ipcHandlers.has('vgc:per-game-wrapper-migrate'))
     assert(ipcHandlers.has('vgc:per-game-wrapper-upgrade'))
     assert(ipcHandlers.has('vgc:per-game-wrapper-rollback'))

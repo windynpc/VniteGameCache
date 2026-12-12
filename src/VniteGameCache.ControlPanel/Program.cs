@@ -24,7 +24,7 @@ internal static class Program
     }
 }
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private static readonly string[] MToolBatchNames = ["与工具一同启动.bat", "StartWithTool.bat"];
     private static readonly Regex MToolInjectCommand = new(
@@ -67,7 +67,8 @@ internal sealed class MainForm : Form
     private DateTime _archiveDiscoveryLastWriteUtc;
     private readonly string _maintenanceModePath = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "maintenance-mode.json");
     private readonly string _projectRoot = ResolveProjectRoot();
-    private readonly string _uiConfigPath = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "control-panel-ui.json");
+    private readonly string _uiConfigPath = Path.Combine(
+        Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "config", "control-panel-ui.json");
     private readonly string _stateBackupRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "backups", "state");
     private List<GameRow> _allRows = [];
     private bool _archiveImportPending;
@@ -89,10 +90,9 @@ internal sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
+            RowCount = 2,
             Padding = new Padding(14)
         };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -128,10 +128,9 @@ internal sealed class MainForm : Form
         ConfigureGameGridColumns();
         ConfigureGameContextMenu();
 
-        root.Controls.Add(title);
         root.Controls.Add(CreateStatusPanel());
         root.Controls.Add(CreateTabs());
-        Controls.Add(root);
+        InitializePlayerShell(root, title);
         _progressTimer.Tick += (_, _) =>
         {
             _copyProgressStatus.Text = ReadLatestCopyProgress();
@@ -746,11 +745,6 @@ internal sealed class MainForm : Form
                     (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))
                     ? "无可扫描目录" : "扫描中"
             }).ToList();
-            if (_onlyIssues.Checked)
-            {
-                rows = rows.Where(row => !string.IsNullOrWhiteSpace(row.Issue) || row.ManagedStatus != "已接管").ToList();
-            }
-
             _pluginStatus.Text = DescribePluginInstallation(_projectRoot, installedVersion);
             _databaseStatus.Text = $"{databaseOptions.DatabasePath}；游戏 {games.Count} 个；Schema {Schema.CurrentVersion}";
             _cacheStatus.Text = $"Ready {readyCount}，Running {runningCount}，Failed {failedCount}，缓存占用 {ToMb(totalCacheBytes):N0} MB";
@@ -769,6 +763,7 @@ internal sealed class MainForm : Form
             _manualTranslationScans.Clear();
             _allRows = rows;
             ApplyGameFilters();
+            RefreshPlayerRows();
             _databaseStatus.Text += $"；初始加载 {loadWatch.ElapsedMilliseconds} ms（数据库 {databaseReadMs}，游戏列表 {rowBuildMs}）";
             _databaseStatus.Text += "；翻译扫描中";
             StartTranslationStatusScan(rows);
@@ -790,6 +785,7 @@ internal sealed class MainForm : Form
             _manualTranslationScans.Clear();
             _allRows = [];
             _gamesGrid.DataSource = Array.Empty<GameRow>();
+            RefreshPlayerRows();
             UpdateDetailsPanel();
         }
     }
@@ -2208,7 +2204,12 @@ internal sealed class MainForm : Form
 
     private void LaunchSelectedGame()
     {
-        if (GetSelectedRow() is not { } row || string.IsNullOrWhiteSpace(row.GameId))
+        LaunchGameForRow(GetSelectedRow());
+    }
+
+    private void LaunchGameForRow(GameRow? row)
+    {
+        if (row is null || string.IsNullOrWhiteSpace(row.GameId))
         {
             MessageBox.Show(this, "请先选择一个已接管游戏。", "启动", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
