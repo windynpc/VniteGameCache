@@ -419,3 +419,11 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 最终正式包 Agent 使用两个本机隔离夹具。归档夹具验证原装译文去重、本地新增与修改、干净重建、安全清缓存、LRU 后重新解压恢复，源 ZIP 摘要一致。MZ 夹具验证缺 System.json 拒绝、Store 导出、移动端更新接回、Imported/ 归档、撤销恢复。隔离 SQLite 及模拟源文件摘要一致。
 
 工作停在 Phase 5 收口，等待用户审阅。联合验收含真实 Playnite 宿主、控制台桌面交互、真实 ZScripter 往返及 Deflate 兼容性。脱敏核查、合并、推送和部署留待用户安排。本轮仅本地源码分支与隔离构建、测试，无生产库或 NAS 原件写入。
+
+## V2 上线前闸口演练 · 第一闸口停止（2026-12-13）
+
+用户已审阅通过 V2 五大阶段。计划验收的构建来自 af061a4，正式 ZIP SHA-256 与 Phase 5C 回执一致。预检开始时 refactor/v2-architecture 指向 af061a4，main 指向 6fe10de，工作树干净。git diff --check main..HEAD 通过。范围内共 14 笔提交。
+
+**停止原因**：以只读文件句柄锁定生产 SQLite 主文件并复制到系统临时目录。复制时该库无 -wal 或 -shm。隔离副本的 migration_history 最大 schema_version 已为 6，预期为 5。副本含 266 条 games，266 条具有可用于 Vnite 回填的原始 external ID 字段。launch_sessions、save_profiles、archive_sources 的迁移前行数分别为 6、0、0。PRAGMA integrity_check 为 ok，foreign_key_check 为零行。这是副本的起始状态，未执行 Agent 迁移，也未将可回填数当作迁移后绑定验证。临时副本随预检退出清理。
+
+依据任一项未通过即停的指令，逐提交新增行脱敏扫描与命中统计尚未执行。第二闸口全部未进入。未关闭应用、备份或替换生产文件、安装插件、迁移 MTool 样本或开展实机操作。本轮没有生产 SQLite 写入、NAS 原件改动、main 合并或 Git 推送。恢复演练须以可信的 Schema 5 历史副本作为输入，当前 Schema 6 库留在原位。
