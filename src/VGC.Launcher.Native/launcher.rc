@@ -1,0 +1,24 @@
+#include <winver.h>
+1 VERSIONINFO
+ FILEVERSION 0,2,10,1
+ PRODUCTVERSION 0,2,10,1
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "FileDescription", "VGC per-game session launcher\0"
+   VALUE "FileVersion", "0.2.10.1\0"
+   VALUE "InternalName", "VGC.Launcher\0"
+   VALUE "OriginalFilename", "VGC.Launcher.exe\0"
+   VALUE "ProductName", "VniteGameCache\0"
+   VALUE "ProductVersion", "0.2.10-beta.1\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

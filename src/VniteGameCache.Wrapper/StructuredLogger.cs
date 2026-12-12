@@ -6,8 +6,7 @@ public sealed class StructuredLogger(string? configuredLogDirectory)
 {
     private readonly string _logDirectory = configuredLogDirectory
         ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "VniteGameCache",
+            Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot,
             "logs");
 
     public async Task WriteAsync(

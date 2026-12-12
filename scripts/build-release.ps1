@@ -146,6 +146,8 @@ try {
             Remove-Item -Recurse -Force
     }
 
+    & (Join-Path $PSScriptRoot 'build-launcher.ps1') -OutputDirectory $binRoot
+
     $pluginSource = Join-Path $repoRoot 'src\VniteGameCache.Plugin'
     foreach ($name in @('index.js', 'per-game-wrapper-migration.js', 'package.json')) {
         Copy-Item -LiteralPath (Join-Path $pluginSource $name) -Destination $pluginRoot
