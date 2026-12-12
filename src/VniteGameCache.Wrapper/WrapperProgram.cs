@@ -14,7 +14,7 @@ public sealed record WrapperOptions(
     string? DotnetPath,
     string? VniteId = null,
     string? SourceRoot = null,
-    string? ShortcutPath = null);
+    string? ShortcutPath = null, string? Frontend = null, string FrontendInstance = "default");
 
 public sealed record WrapperRunResult(int ExitCode, LaunchResult Result);
 
@@ -86,7 +86,8 @@ public static class WrapperProgram
         string? dotnetPath = null;
         string? vniteId = null;
         string? sourceRoot = null;
-        string? shortcutPath = null;
+        string? shortcutPath = null, frontend = null;
+        var instance = "default";
 
         for (var index = 0; index < args.Count; index++)
         {
@@ -129,6 +130,13 @@ public static class WrapperProgram
                 case "--game-id":
                     AssignGameId(NextValue());
                     break;
+                case "--frontend":
+                    frontend = NextValue();
+                    ArgumentException.ThrowIfNullOrWhiteSpace(frontend);
+                    break;
+                case "--frontend-instance":
+                    instance = NextValue();
+                    break;
                 case "--vnite-id":
                     vniteId = NextValue();
                     break;
@@ -155,7 +163,7 @@ public static class WrapperProgram
             }
         }
 
-        return new WrapperOptions(requestJson, requestFile, gameId, databasePath, agentPath, logDirectory, dotnetPath, vniteId, sourceRoot, shortcutPath);
+        return new WrapperOptions(requestJson, requestFile, gameId, databasePath, agentPath, logDirectory, dotnetPath, vniteId, sourceRoot, shortcutPath, frontend, instance);
     }
 
     private static string NormalizeArgumentValue(string value)
@@ -204,7 +212,8 @@ public static class WrapperProgram
         var game = WrapperGameResolver.Resolve(
             repository,
             gameId,
-            new WrapperGameResolutionHints(wrapperOptions.VniteId, wrapperOptions.SourceRoot));
+            new WrapperGameResolutionHints(wrapperOptions.VniteId, wrapperOptions.SourceRoot,
+                wrapperOptions.Frontend, wrapperOptions.FrontendInstance));
 
         return new LaunchRequest
         {

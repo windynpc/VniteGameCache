@@ -5,8 +5,9 @@ namespace VniteGameCache.Wrapper;
 
 internal sealed record PreparationArtwork(string Title, byte[]? Cover)
 {
-    internal static PreparationArtwork Load(LaunchRequest request, string? databasePath, string coverRoot)
+    internal static PreparationArtwork Load(LaunchRequest request, string? databasePath, string coverRoot, IGameCoverSource? provider = null)
     {
+        var coverId = request.GameId;
         var title = Path.GetFileName(Path.TrimEndingDirectorySeparator(request.WorkingDirectory));
         if (string.IsNullOrWhiteSpace(title)) title = Path.GetFileNameWithoutExtension(request.ExecutablePath);
         if (string.IsNullOrWhiteSpace(title)) title = "游戏";
@@ -14,14 +15,30 @@ internal sealed record PreparationArtwork(string Title, byte[]? Cover)
         {
             var database = new SqliteConnectionFactory(new DatabaseOptions(databasePath ?? VgcSettingsStore.ResolveDatabasePath(),
                 BusyTimeoutMilliseconds: 0, ReadOnly: true));
-            var displayName = new GameRepository(database).GetById(request.GameId)?.DisplayName;
+            var games = new GameRepository(database);
+            var displayName = games.GetById(request.GameId)?.DisplayName;
+            coverId = games.Bindings(request.GameId).FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed")?.ExternalId ?? request.GameId;
             if (!string.IsNullOrWhiteSpace(displayName)) title = displayName;
         }
         catch (Exception error) when (error is PersistenceException or Microsoft.Data.Sqlite.SqliteException or IOException or
             UnauthorizedAccessException or VgcSettingsException) { }
 
+        var source = provider ?? new FileCoverSource(coverRoot);
+        return new PreparationArtwork(title, source.Read(coverId) ?? (coverId != request.GameId ? source.Read(request.GameId) : null));
+    }
+}
+
+internal interface IGameCoverSource
+{
+    byte[]? Read(string id);
+}
+
+internal sealed class FileCoverSource(string coverRoot) : IGameCoverSource
+{
+    public byte[]? Read(string id)
+    {
         byte[]? cover = null;
-        if (Guid.TryParse(request.GameId, out var gameId))
+        if (Guid.TryParse(id, out var gameId))
         {
             try
             {
@@ -37,7 +54,7 @@ internal sealed record PreparationArtwork(string Title, byte[]? Cover)
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
 
-        return new PreparationArtwork(title, cover);
+        return cover;
     }
 }
 

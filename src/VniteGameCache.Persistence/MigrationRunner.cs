@@ -18,7 +18,34 @@ public sealed class MigrationRunner(SqliteConnectionFactory factory) : IMigratio
         new(2, "002_phase6_productization", "Phase 6 cache management and manual save profiles", Phase6ProductizationSql),
         new(3, "003_recovery_reconciliation", "Recovery reconciliation schema", RecoveryReconciliationSql),
         new(4, "004_executable_manager", "Executable manager launch candidates", ExecutableManagerSql),
-        new(5, "005_archive_sources", "Archive-backed game source metadata", ArchiveSourcesSql)
+        new(5, "005_archive_sources", "Archive-backed game source metadata", ArchiveSourcesSql),
+        new(6, "006_frontend_bindings", "Stable frontend identities", """
+            CREATE TABLE game_frontend_bindings (
+              game_id TEXT NOT NULL REFERENCES games(game_id) ON DELETE CASCADE,
+              frontend TEXT NOT NULL COLLATE NOCASE,
+              frontend_instance TEXT NOT NULL,
+              external_game_id TEXT NOT NULL,
+              binding_state TEXT NOT NULL DEFAULT 'Managed',
+              last_verified_utc TEXT,
+              PRIMARY KEY(frontend, frontend_instance, external_game_id)
+            );
+            CREATE INDEX ix_frontend_game ON game_frontend_bindings(game_id);
+            INSERT INTO game_frontend_bindings(game_id,frontend,frontend_instance,external_game_id)
+              SELECT game_id,'vnite','default',vnite_game_id FROM games WHERE trim(vnite_game_id)<>'';
+            CREATE TRIGGER bind_vnite_insert AFTER INSERT ON games WHEN trim(new.vnite_game_id)<>''
+            BEGIN
+              INSERT INTO game_frontend_bindings(game_id,frontend,frontend_instance,external_game_id)
+                VALUES(new.game_id,'vnite','default',new.vnite_game_id);
+            END;
+            CREATE TRIGGER bind_vnite_update AFTER UPDATE OF vnite_game_id ON games
+            WHEN old.vnite_game_id IS NOT new.vnite_game_id
+            BEGIN
+              DELETE FROM game_frontend_bindings WHERE frontend='vnite' AND frontend_instance='default'
+                AND game_id=old.game_id AND external_game_id=old.vnite_game_id;
+              INSERT INTO game_frontend_bindings(game_id,frontend,frontend_instance,external_game_id)
+                SELECT new.game_id,'vnite','default',new.vnite_game_id WHERE trim(new.vnite_game_id)<>'';
+            END;
+            """)
     ];
 
     public void Initialize()

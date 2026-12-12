@@ -9,6 +9,18 @@ public sealed class SaveRadarTests : IDisposable
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
 
     [Fact]
+    public void Multiple_frontends_require_complete_non_overlapping_reports()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var path = Path.GetTempPath();
+        NativeSaveCoverage clear = new(now, [], true);
+        NativeSaveCoverage busy = new(now, [path], true);
+        Assert.Equal(SaveCoverage.Unknown, SaveRadar.AggregateCoverage(path, [busy, null], now, now));
+        Assert.Equal(SaveCoverage.Covered, SaveRadar.AggregateCoverage(path, [clear, busy], now, now));
+        Assert.Equal(SaveCoverage.NotCovered, SaveRadar.AggregateCoverage(path, [clear, clear], now, now));
+    }
+
+    [Fact]
     public void Captures_changes_in_session_and_ignores_logs_temporary_files_and_old_changes()
     {
         var save = Directory.CreateDirectory(Path.Combine(root.FullName, "www", "save")).FullName;

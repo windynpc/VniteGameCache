@@ -17,7 +17,8 @@ internal static class SaveRadarWorker
             var game = games.GetById(gameId) ?? games.GetByVniteGameId(gameId);
             if (game is null || string.IsNullOrWhiteSpace(game.CacheRoot)) return;
             var engines = EngineFingerprint.FromIndex(factory, game.GameId).Candidates.Select(candidate => candidate.Engine);
-            var coverage = SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(gameId));
+            var external = games.Bindings(game.GameId).FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed");
+            var coverage = external is null ? null : SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(external.ExternalId));
             var now = DateTimeOffset.UtcNow;
             var attributed = coverage is not null && coverage.CapturedUtc <= now &&
                 now - coverage.CapturedUtc <= TimeSpan.FromSeconds(5) ? coverage.Paths ?? [] : [];
@@ -88,16 +89,19 @@ internal static class SaveRadarWorker
             .FirstOrDefault(item => item.SaveProfileId == options.ProfileId && item.IsEnabled);
         if (profile is null) return "自动快照已跳过（配置未启用）";
 
-        NativeSaveCoverage? native = null;
+        var bindings = new GameRepository(factory).Bindings(game.GameId);
+        var earliest = ended.AddSeconds(-2) > started ? ended.AddSeconds(-2) : started;
+        var status = SaveCoverage.Unknown;
         for (var i = 0; i < 12; i++)
         {
-            native = SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(gameId));
-            if (native is { Final: true } && native.CapturedUtc >= ended.AddSeconds(-2)) break;
+            // Until an adapter supplies a verified report, its coverage remains unknown.
+            var reports = bindings.Select(b => b.IsDefaultVnite && b.State == "Managed"
+                ? SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(b.ExternalId)) : null);
+            status = SaveRadar.AggregateCoverage(profile.ResolvedPath, reports, earliest, DateTimeOffset.UtcNow);
+            if (status != SaveCoverage.Unknown || bindings.Count == 0) break;
             await Task.Delay(150);
         }
-        if (!SaveRadar.CanSnapshot(profile.ResolvedPath, native, started, DateTimeOffset.UtcNow) ||
-            native!.CapturedUtc < ended.AddSeconds(-2))
-            return "自动快照已跳过（Vnite 覆盖重叠或未知）";
+        if (status != SaveCoverage.NotCovered) return "自动快照已跳过（前端覆盖重叠或未知）";
         // Use a separate lock and avoid entering the game's launch lock.
         using var mutex = new Mutex(true, RuntimeGameLock.NameFor(gameId) + ".SaveRadar", out var acquired);
         if (!acquired || new GameRepository(factory).GetById(game.GameId)?.CacheStatus != CacheStatus.Ready)

@@ -17,6 +17,19 @@ const { extractEventGameId, getPerGameWrappersRoot } = require('./wrapper-identi
 const { scheduleDeferredUpgradeForGame, isSingleGameRunning } = require('./upgrades')
 const { buildPhase6Args, runAgentJson } = require('./agent')
 
+const { getWrapperProcessName, isWrapperShortcutPathForGame } = require('./routes')
+const { isPerGameWrapperManagedLocalDoc } = require('./wrapper-identity')
+
+async function hasManagedRoute(api, gameId, local) {
+  const config = local?.launcher?.[local.launcher.mode + 'Config']
+  if (!config || !normalizeGuid(gameId)) return false
+  if (isPerGameWrapperManagedLocalDoc(local, gameId)) return true
+  if (isWrapperShortcutPathForGame(config.path, gameId)) return true
+  const configured = await api.PluginDB?.getValue?.('wrapperLauncherPath', '')
+  const name = getWrapperProcessName(configured || process.env.VGC_WRAPPER_PATH || '')
+  return String(config.monitorPath || '').replace(/\.exe$/i, '').toLowerCase() === name.toLowerCase()
+}
+
 async function resizePreparationCover(original) {
   const { app } = require('electron')
   const appRequire = createRequire(path.join(app.getAppPath(), 'package.json'))
@@ -29,8 +42,7 @@ async function resizePreparationCover(original) {
 async function cachePreparationCover(api, gameId, resize = resizePreparationCover) {
   if (typeof api.GameDB?.getGameImage !== 'function') return
   const local = await safeGetGameLocal(api.GameDB, gameId)
-  const config = local?.launcher?.[local.launcher.mode + 'Config']
-  if (!String(config?.monitorPath || '').toLowerCase().includes('vnitegamecache.wrapper')) return
+  if (!await hasManagedRoute(api, gameId, local)) return
   const root = path.join(getLocalAppDataRoot(), 'preparation-covers')
   const target = path.join(root, gameId + '.png')
   if (fs.existsSync(target)) return
@@ -53,8 +65,7 @@ async function cachePreparationCover(api, gameId, resize = resizePreparationCove
 async function recordNativeSaveCoverage(api, gameId, final) {
   const capturedUtc = new Date().toISOString()
   const local = await safeGetGameLocal(api.GameDB, gameId)
-  const launcher = local?.launcher?.[local.launcher.mode + 'Config']
-  if (!String(launcher?.monitorPath || '').toLowerCase().includes('vnitegamecache.wrapper')) return
+  if (!await hasManagedRoute(api, gameId, local)) return
   if (activeRunningGameIds.has(gameId) === final) return
   const nativePaths = local?.path?.savePaths
   const fullyQualified = value => typeof value === 'string' && /^(?:[a-z]:[\\/]|\\\\)/i.test(value)

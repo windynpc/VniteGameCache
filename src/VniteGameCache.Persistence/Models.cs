@@ -2,7 +2,7 @@ namespace VniteGameCache.Persistence;
 
 public static class Schema
 {
-    public const int CurrentVersion = 5;
+    public const int CurrentVersion = 6;
 }
 
 public enum LaunchPolicy { FastLaunch, StrictLaunch, OfflineLaunch }

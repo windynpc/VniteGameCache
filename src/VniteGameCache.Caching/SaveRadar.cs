@@ -15,6 +15,8 @@ public sealed record RadarResult(DateTimeOffset CompletedUtc, IReadOnlyList<Rada
 public sealed record NativeSaveCoverage(DateTimeOffset CapturedUtc, string[]? Paths, bool Final = false);
 public sealed record RadarProfileOptions(string ProfileId, int Keep = 3);
 
+public enum SaveCoverage { Covered, NotCovered, Unknown }
+
 public static class SaveRadar
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
@@ -141,22 +143,34 @@ public static class SaveRadar
     }
 
     public static bool CanSnapshot(string path, NativeSaveCoverage? native, DateTimeOffset started, DateTimeOffset now) =>
-        native is { Final: true, Paths: not null } && native.CapturedUtc >= started && native.CapturedUtc <= now &&
-        now - native.CapturedUtc <= TimeSpan.FromSeconds(30) &&
-        native.Paths.All(other => IsKnownDisjoint(path, other));
+        AggregateCoverage(path, [native], started, now) == SaveCoverage.NotCovered;
 
-    private static bool IsKnownDisjoint(string path, string other)
+    public static SaveCoverage AggregateCoverage(string path, IEnumerable<NativeSaveCoverage?> sources,
+        DateTimeOffset started, DateTimeOffset now)
     {
-        if (string.IsNullOrWhiteSpace(other) || other.Contains('~')) return false;
-        try
+        var covered = false;
+        var seen = false;
+        foreach (var native in sources)
         {
-            EnsureLocalUnlinked(other);
-            return !Overlap(path, other);
+            if (native is not { Final: true, Paths: not null } || native.CapturedUtc < started ||
+                native.CapturedUtc > now || now - native.CapturedUtc > TimeSpan.FromSeconds(30))
+                return SaveCoverage.Unknown;
+            seen = true;
+            foreach (var other in native.Paths)
+            {
+                if (string.IsNullOrWhiteSpace(other) || other.Contains('~')) return SaveCoverage.Unknown;
+                try
+                {
+                    EnsureLocalUnlinked(other);
+                    covered |= Overlap(path, other);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    return SaveCoverage.Unknown;
+                }
+            }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
+        return !seen ? SaveCoverage.Unknown : covered ? SaveCoverage.Covered : SaveCoverage.NotCovered;
     }
 
     public static SaveProfileRecord Confirm(SqliteConnectionFactory factory, string gameId, string path)

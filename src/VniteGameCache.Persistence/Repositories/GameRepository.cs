@@ -4,6 +4,35 @@ namespace VniteGameCache.Persistence;
 
 public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepository
 {
+    public IReadOnlyList<FrontendBinding> Bindings(string gameId)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT frontend,frontend_instance,external_game_id,binding_state FROM game_frontend_bindings
+            WHERE game_id=$id ORDER BY frontend,frontend_instance,external_game_id
+            """;
+        command.Parameters.AddWithValue("$id", gameId);
+        using var reader = command.ExecuteReader();
+        var result = new List<FrontendBinding>();
+        while (reader.Read()) result.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+        return result;
+    }
+
+    public GameRecord? FindBinding(string frontend, string instance, string externalId)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT game_id FROM game_frontend_bindings WHERE frontend=$frontend AND frontend_instance=$instance
+              AND external_game_id=$external AND binding_state='Managed'
+            """;
+        command.Parameters.AddWithValue("$frontend", frontend);
+        command.Parameters.AddWithValue("$instance", instance);
+        command.Parameters.AddWithValue("$external", externalId);
+        return command.ExecuteScalar() is string id ? GetById(id) : null;
+    }
+
     public void Create(GameRecord game)
     {
         using var connection = factory.OpenConnection();

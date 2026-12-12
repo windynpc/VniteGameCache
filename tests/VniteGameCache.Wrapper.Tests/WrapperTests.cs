@@ -379,7 +379,7 @@ public sealed class WrapperTests
     }
 
     [Fact]
-    public async Task Wrapper_game_id_auto_rebinds_unique_source_root_without_changing_internal_id()
+    public async Task Wrapper_game_id_resolves_unique_source_root_without_changing_internal_id()
     {
         const string internalGameId = "44444444-4444-4444-8444-444444444444";
         const string oldVniteGameId = "55555555-5555-4555-8555-555555555555";
@@ -423,7 +423,7 @@ public sealed class WrapperTests
             var rebound = new GameRepository(factory).GetById(internalGameId)!;
 
             Assert.Equal(internalGameId, request.GameId);
-            Assert.Equal(newVniteGameId, rebound.VniteGameId);
+            Assert.Equal(oldVniteGameId, rebound.VniteGameId);
         }
         finally
         {

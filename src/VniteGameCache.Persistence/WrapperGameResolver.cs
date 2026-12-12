@@ -5,17 +5,27 @@ public sealed class WrapperGameResolutionException(string code, string message) 
     public string Code { get; } = code;
 }
 
-public sealed record WrapperGameResolutionHints(string? VniteId = null, string? SourceRoot = null);
+public sealed record WrapperGameResolutionHints(string? VniteId = null, string? SourceRoot = null,
+    string? Frontend = null, string Instance = "default");
+
+public sealed record FrontendBinding(string Frontend, string Instance, string ExternalId, string State)
+{
+    public bool IsDefaultVnite => Frontend.Equals("vnite", StringComparison.OrdinalIgnoreCase) && Instance == "default";
+}
 
 public static class WrapperGameResolver
 {
     public static GameRecord Resolve(GameRepository repository, string gameId, WrapperGameResolutionHints? hints = null)
     {
-        var direct = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
-        if (direct is not null)
+        // Explicit external IDs live in their own namespace. Legacy launches prefer internal IDs.
+        if (!string.IsNullOrWhiteSpace(hints?.Frontend))
         {
-            return direct;
+            var bound = hints.Frontend == "standalone" ? repository.GetById(gameId)
+                : repository.FindBinding(hints.Frontend, hints.Instance, gameId);
+            return bound ?? throw new WrapperGameResolutionException("GameRecordNotFound", "Unknown frontend binding");
         }
+        var direct = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
+        if (direct is not null) return direct;
 
         var candidates = new Dictionary<string, GameRecord>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(hints?.VniteId))
@@ -33,18 +43,7 @@ public static class WrapperGameResolver
 
         if (candidates.Count == 1)
         {
-            var game = candidates.Values.Single();
-            if (!string.Equals(game.VniteGameId, gameId, StringComparison.OrdinalIgnoreCase))
-            {
-                game = game with
-                {
-                    VniteGameId = gameId,
-                    UpdatedUtc = DateTimeOffset.UtcNow
-                };
-                repository.Update(game);
-            }
-
-            return game;
+            return candidates.Values.Single();
         }
 
         if (candidates.Count > 1)

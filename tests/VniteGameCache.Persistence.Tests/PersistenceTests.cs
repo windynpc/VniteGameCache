@@ -6,6 +6,38 @@ namespace VniteGameCache.Persistence.Tests;
 public sealed class PersistenceTests
 {
     [Fact]
+    public void Upgrade_preserves_internal_identity_and_scopes_external_keys()
+    {
+        var factory = InitializedFactory();
+        var games = new GameRepository(factory);
+        games.Create(SampleGame() with { VniteGameId = "same" });
+        using var db = factory.OpenConnection();
+        using var sql = db.CreateCommand();
+        sql.CommandText = """
+            DROP TRIGGER bind_vnite_insert; DROP TRIGGER bind_vnite_update;
+            DROP TABLE game_frontend_bindings; DELETE FROM migration_history WHERE schema_version=6;
+            """;
+        sql.ExecuteNonQuery();
+        new MigrationRunner(factory).Initialize();
+        sql.CommandText = """
+            INSERT INTO game_frontend_bindings(game_id,frontend,frontend_instance,external_game_id)
+            VALUES('game-1','playnite','default','same');
+            """;
+        sql.ExecuteNonQuery();
+        Assert.Throws<SqliteException>(() => sql.ExecuteNonQuery());
+        foreach (var frontend in new[] { "vnite", "playnite" })
+        {
+            var game = WrapperGameResolver.Resolve(games, "same", new(Frontend: frontend));
+            Assert.Equal("game-1", game.GameId);
+            Assert.Equal("same", game.VniteGameId);
+            Assert.Equal(SampleGame().CacheRoot, game.CacheRoot);
+        }
+        Assert.Throws<WrapperGameResolutionException>(() =>
+            WrapperGameResolver.Resolve(games, "same", new(Frontend: "playnite", Instance: "other")));
+        Assert.Equal(2, games.Bindings("game-1").Count);
+    }
+
+    [Fact]
     public void Initialize_creates_schema_pragmas_and_history_idempotently()
     {
         var factory = NewFactory();
