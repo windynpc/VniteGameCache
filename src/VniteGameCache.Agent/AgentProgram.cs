@@ -12,6 +12,11 @@ public static class AgentProgram
 {
     public static async Task<int> MainAsync(string[] args)
     {
+        if (args.Length > 0 && args[0].Equals("engine-fingerprint", StringComparison.OrdinalIgnoreCase))
+        {
+            return await EngineFingerprintCliAsync(args);
+        }
+
         if (args.Length > 0 && args[0].Equals("index-game", StringComparison.OrdinalIgnoreCase))
         {
             return await IndexGameAsync(args);
@@ -593,6 +598,38 @@ public static class AgentProgram
         var import = new LibraryImportService(games).Import(config, dryRun.Candidates, importNeedsConfirmation);
         await WriteJsonAsync(import);
         return import.ImportedGames.Count > 0 ? 0 : 20;
+    }
+
+    private static async Task<int> EngineFingerprintCliAsync(string[] args)
+    {
+        var gameId = ReadOption(args, "--game-id");
+        var manifestPath = ReadOption(args, "--manifest-path");
+        var archivePath = ReadOption(args, "--archive-path");
+        if (new[] { gameId, manifestPath, archivePath }.Count(value => !string.IsNullOrWhiteSpace(value)) != 1)
+            throw new ArgumentException("Specify one of --game-id, --manifest-path or --archive-path.");
+
+        if (!string.IsNullOrWhiteSpace(archivePath))
+        {
+            var sevenZip = Environment.GetEnvironmentVariable("VGC_7ZIP_PATH") ?? @"C:\Program Files\7-Zip\7z.exe";
+            var fingerprint = await ArchivePreview.FingerprintAsync(Path.GetFullPath(archivePath), sevenZip);
+            if (fingerprint is null)
+            {
+                await WriteJsonAsync(new { error = "archive_listing_unavailable" });
+                return 20;
+            }
+            await WriteJsonAsync(fingerprint);
+        }
+        else if (!string.IsNullOrWhiteSpace(manifestPath))
+        {
+            await using var stream = File.OpenRead(manifestPath);
+            await WriteJsonAsync(await EngineFingerprint.FromManifestAsync(stream));
+        }
+        else
+        {
+            var factory = OpenReadOnlyFactory(ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath());
+            await WriteJsonAsync(EngineFingerprint.FromIndex(factory, gameId!));
+        }
+        return 0;
     }
 
     private static async Task<int> ArchivePreviewCliAsync(string[] args)

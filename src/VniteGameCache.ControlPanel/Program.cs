@@ -10,6 +10,7 @@ using VniteGameCache.Caching;
 using VniteGameCache.Contracts;
 using VniteGameCache.LibraryImport;
 using VniteGameCache.Persistence;
+using VniteGameCache.Indexing;
 
 namespace VniteGameCache.ControlPanel;
 
@@ -1754,6 +1755,7 @@ internal sealed class MainForm : Form
             $"启动状态：{row.LaunchStatus}\r\n" +
             $"最近启动证据：{row.LaunchEvidence}\r\n" +
             DescribeLaunchHistory(row.GameId) +
+            DescribeEngineFingerprint(row.GameId) +
             $"运行锁：{DescribeRuntimeLock(row.GameId)}\r\n" +
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +
@@ -1830,6 +1832,23 @@ internal sealed class MainForm : Form
         {
             _sizeScanCancellation = null;
             cancellation.Dispose();
+        }
+    }
+
+    private static string DescribeEngineFingerprint(string gameId)
+    {
+        try
+        {
+            var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath(),
+                BusyTimeoutMilliseconds: 100, ReadOnly: true));
+            var fingerprint = EngineFingerprint.FromIndex(factory, gameId);
+            var candidates = string.Join("、", fingerprint.Candidates.Select(candidate => candidate.Engine));
+            return $"引擎指纹（仅供参考）：{fingerprint.PrimaryEngine}" +
+                (candidates.Length == 0 ? "（暂无有效索引证据）\r\n" : $"（候选：{candidates}）\r\n");
+        }
+        catch (Exception error) when (error is Microsoft.Data.Sqlite.SqliteException or PersistenceException)
+        {
+            return "引擎指纹暂不可读取。\r\n";
         }
     }
 

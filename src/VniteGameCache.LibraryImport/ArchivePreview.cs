@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using VniteGameCache.Indexing;
 
 namespace VniteGameCache.LibraryImport;
 
@@ -24,10 +25,22 @@ public static class ArchivePreview
         ".zip", ".7z", ".rar"
     };
 
-    public static async Task<ArchivePreviewResult> ReadAsync(
+    public static Task<ArchivePreviewResult> ReadAsync(
         string archivePath,
         string sevenZipPath,
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(archivePath, sevenZipPath, null, cancellationToken);
+
+    public static async Task<EngineFingerprintResult?> FingerprintAsync(string archivePath, string sevenZipPath,
         CancellationToken cancellationToken = default)
+    {
+        var files = new List<string>();
+        var preview = await ReadAsync(archivePath, sevenZipPath, files, cancellationToken);
+        return preview.Supported ? EngineFingerprint.Detect(files) : null;
+    }
+
+    private static async Task<ArchivePreviewResult> ReadAsync(
+        string archivePath, string sevenZipPath, List<string>? files, CancellationToken cancellationToken)
     {
         var warnings = new List<string>();
         if (!SupportedExtensions.Contains(Path.GetExtension(archivePath)) || !File.Exists(archivePath))
@@ -76,7 +89,7 @@ public static class ArchivePreview
             return new ArchivePreviewResult(archivePath, false, 0, 0, [],
                 [$"7-Zip listing failed (exit {process.ExitCode}): {error.Trim()}"]);
         }
-        return ParseListing(archivePath, listing, warnings);
+        return ParseListing(archivePath, listing, warnings, files);
     }
 
     public static ArchivePreviewResult ParseListing(string archivePath, string listing)
@@ -84,7 +97,13 @@ public static class ArchivePreview
         return ParseListing(archivePath, listing, []);
     }
 
-    private static ArchivePreviewResult ParseListing(string archivePath, string listing, List<string> warnings)
+    public static EngineFingerprintResult? FingerprintListing(string listing)
+    {
+        var files = new List<string>();
+        return ParseListing("", listing, [], files).Supported ? EngineFingerprint.Detect(files) : null;
+    }
+
+    private static ArchivePreviewResult ParseListing(string archivePath, string listing, List<string> warnings, List<string>? files = null)
     {
         var entriesStart = listing.IndexOf("----------", StringComparison.Ordinal);
         if (entriesStart < 0)
@@ -110,6 +129,7 @@ public static class ArchivePreview
                 linkedEntry = true;
             }
             if (fields.GetValueOrDefault("Folder") == "+") { fields.Clear(); return; }
+            files?.Add(member);
             fileCount++;
             if (fields.GetValueOrDefault("Encrypted") == "+") encrypted = true;
             if (long.TryParse(fields.GetValueOrDefault("Size"), out var size) && size >= 0)
