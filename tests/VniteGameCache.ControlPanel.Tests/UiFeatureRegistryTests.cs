@@ -72,7 +72,7 @@ public sealed class UiFeatureRegistryTests
     [Fact]
     public void ProgramExposesFixedCleanupDeleteButtonAndMenuEntries()
     {
-        var source = File.ReadAllText(GetControlPanelProgramPath());
+        var source = ReadControlPanelSource();
 
         foreach (var label in new[]
                  {
@@ -100,7 +100,7 @@ public sealed class UiFeatureRegistryTests
     [Fact]
     public void ProgramExposesBatchCleanupDeleteEntries()
     {
-        var source = File.ReadAllText(GetControlPanelProgramPath());
+        var source = ReadControlPanelSource();
 
         foreach (var label in new[]
                  {
@@ -118,13 +118,18 @@ public sealed class UiFeatureRegistryTests
         }
     }
 
-    private static string GetControlPanelProgramPath()
+    private static string ReadControlPanelSource()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
             var candidate = Path.Combine(directory.FullName, "src", "VniteGameCache.ControlPanel", "Program.cs");
-            if (File.Exists(candidate)) return candidate;
+            if (File.Exists(candidate))
+            {
+                var root = Path.GetDirectoryName(candidate)!;
+                var parts = Directory.EnumerateFiles(root, "MainForm.*.cs").Prepend(candidate);
+                return string.Join(Environment.NewLine, parts.Select(File.ReadAllText));
+            }
             directory = directory.Parent;
         }
 
