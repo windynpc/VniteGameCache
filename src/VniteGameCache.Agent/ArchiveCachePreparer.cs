@@ -243,7 +243,13 @@ public static class ArchiveCachePreparer
     private static void DeletePrevious(string backup)
     {
         if (!Directory.Exists(backup)) return;
-        try { Directory.Delete(backup, recursive: true); }
+        try
+        {
+            if (CacheStaging.DeleteUnlinkedTree(backup) is null)
+            {
+                Console.Error.WriteLine($"Previous archive cache retained (unsafe or linked): {backup}");
+            }
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine($"Previous archive cache retained: {error.Message}");

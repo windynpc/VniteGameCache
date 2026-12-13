@@ -269,7 +269,7 @@ public static partial class AgentProgram
 
                 var cacheResult = archiveSource is null
                     ? await CreateCacheService(factory!, ReadMinimumFreeSpace()).PrepareCacheAsync(
-                        new CacheRequest(request.RequestId, request.GameId), cancellation.Token)
+                        new CacheRequest(request.RequestId, request.GameId, VerificationPolicy: game.VerificationPolicy), cancellation.Token)
                     : await ArchiveCachePreparer.PrepareAsync(game, archiveSource, ReadMinimumFreeSpace(), cancellation.Token, request.RequestId);
                 if (cacheResult.Status is not (CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady))
                 {

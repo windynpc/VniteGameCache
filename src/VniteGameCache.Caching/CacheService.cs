@@ -42,7 +42,7 @@ public sealed class CacheService(
 
             if (!plan.RequiredCopy)
             {
-                verifier.VerifyFast(plan, files);
+                verifier.Verify(plan, files, allowReadyMarkerShortcut: true);
                 store.MarkTask(taskId, TaskState.Completed);
                 return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory);
             }
@@ -56,7 +56,7 @@ public sealed class CacheService(
                 store.MarkTask(taskId, TaskState.Verifying);
                 try
                 {
-                    verifier.VerifyFast(plan, files);
+                    verifier.Verify(plan, files, allowReadyMarkerShortcut: false);
                     verifier.WriteReadyMarker(plan);
                     var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
@@ -124,7 +124,7 @@ public sealed class CacheService(
                 try
                 {
                     store.MarkTask(taskId, TaskState.Verifying);
-                    verifier.VerifyFast(plan, files);
+                    verifier.Verify(plan, files, allowReadyMarkerShortcut: false);
                     verifier.WriteReadyMarker(plan);
                     var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
@@ -168,7 +168,7 @@ public sealed class CacheService(
                 TimeSpan.Zero,
                 robocopy.ExitCode,
                 UpdatedUtc: DateTimeOffset.UtcNow));
-            verifier.VerifyFast(plan, files);
+            verifier.Verify(plan, files, allowReadyMarkerShortcut: false);
             var completedTranslationNotice = store.RestoreTranslations(game, files);
             verifier.WriteReadyMarker(plan, emptyBeforePreparation && !restoredFromQuarantine
                 ? Math.Max(1, preparation.ElapsedMilliseconds) : null);

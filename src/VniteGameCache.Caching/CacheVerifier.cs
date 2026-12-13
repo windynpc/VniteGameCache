@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using VniteGameCache.Indexing;
 using VniteGameCache.Persistence;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,7 +10,10 @@ public sealed class CacheVerifier
 {
     private const string ReadyMarkerFileName = ".vgc-cache-ready.json";
 
-    public void VerifyFast(CopyPlan plan, IReadOnlyList<FileEntryRecord> files)
+    public void VerifyFast(CopyPlan plan, IReadOnlyList<FileEntryRecord> files) =>
+        Verify(plan, files, allowReadyMarkerShortcut: true);
+
+    public void Verify(CopyPlan plan, IReadOnlyList<FileEntryRecord> files, bool allowReadyMarkerShortcut)
     {
         if (!Directory.Exists(plan.CacheRoot))
         {
@@ -21,31 +26,91 @@ public sealed class CacheVerifier
             throw new CacheException(CacheResultStatus.VerificationFailed, "cache_executable_missing", "Cache executable missing after copy.");
         }
 
-        if (TryReadValidReadyMarker(plan))
+        if (allowReadyMarkerShortcut &&
+            plan.VerificationPolicy == VerificationPolicy.Fast &&
+            TryReadValidReadyMarker(plan))
         {
+            foreach (var critical in files.Where(file => FileClassifier.IsEngineCriticalDataFile(file.RelativePath)))
+            {
+                if (!VerifyFileEntry(plan, critical, verifyContentHash: false))
+                {
+                    throw new CacheException(CacheResultStatus.VerificationFailed, "cache_critical_file_missing", $"Critical cache file missing: {critical.RelativePath}");
+                }
+            }
             return;
         }
 
+        var effectivePolicy = !allowReadyMarkerShortcut && plan.VerificationPolicy == VerificationPolicy.Fast
+            ? VerificationPolicy.Standard
+            : plan.VerificationPolicy;
+        var verifyContentHash = effectivePolicy == VerificationPolicy.Full;
+
         var requiredFiles = files
-            .Where(file => file.FileRole is FileRole.Executable or FileRole.ImmutableGameData)
+            .Where(file => file.FileRole is FileRole.Executable or FileRole.ImmutableGameData ||
+                           FileClassifier.IsEngineCriticalDataFile(file.RelativePath))
             .ToList();
         var existingCount = 0;
         foreach (var file in requiredFiles)
         {
-            var target = Path.Combine(plan.CacheRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (!File.Exists(target)) continue;
-            var info = new FileInfo(target);
-            if (info.Length != file.SizeBytes)
+            if (VerifyFileEntry(plan, file, verifyContentHash))
             {
-                throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_size_mismatch", $"Cache file size mismatch: {file.RelativePath}");
+                existingCount++;
             }
-            existingCount++;
         }
 
         if (existingCount != requiredFiles.Count)
         {
             throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_count_mismatch", $"Cache file count mismatch: {existingCount}/{requiredFiles.Count}");
         }
+    }
+
+    private static bool VerifyFileEntry(CopyPlan plan, FileEntryRecord file, bool verifyContentHash)
+    {
+        var target = Path.Combine(plan.CacheRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(target)) return false;
+
+        var info = new FileInfo(target);
+        if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_reparse_point", $"Cache file is a reparse point: {file.RelativePath}");
+        }
+
+        if (info.Length != file.SizeBytes)
+        {
+            throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_size_mismatch", $"Cache file size mismatch: {file.RelativePath}");
+        }
+
+        if (verifyContentHash)
+        {
+            var actualHash = ComputeSha256(target);
+            if (!string.IsNullOrWhiteSpace(file.FullHash))
+            {
+                if (!string.Equals(actualHash, file.FullHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_hash_mismatch", $"Cache file hash mismatch: {file.RelativePath}");
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(plan.SourceRoot))
+            {
+                var sourceFile = Path.Combine(plan.SourceRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(sourceFile))
+                {
+                    var sourceHash = ComputeSha256(sourceFile);
+                    if (!string.Equals(actualHash, sourceHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_hash_mismatch", $"Cache file hash mismatch against source: {file.RelativePath}");
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static string ComputeSha256(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
     }
 
     public void WriteReadyMarker(CopyPlan plan, long? fullPrepareDurationMs = null)

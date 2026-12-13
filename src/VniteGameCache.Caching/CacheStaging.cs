@@ -46,12 +46,19 @@ public static class CacheStaging
     // Inspect the entire tree before changing attributes, including when an extractor left a linked entry.
     public static long? Delete(string stage, DateTime? expiredBeforeUtc = null)
     {
-        if (!IsStageName(Path.GetFileName(stage)) || !IsUnlinkedDirectory(stage)) return null;
+        if (!IsStageName(Path.GetFileName(stage))) return null;
         if (expiredBeforeUtc is not null && HasLease(stage)) return null;
+        var deleted = DeleteUnlinkedTree(stage, expiredBeforeUtc, () => expiredBeforeUtc is not null && HasLease(stage));
+        return deleted;
+    }
+
+    public static long? DeleteUnlinkedTree(string path, DateTime? expiredBeforeUtc = null, Func<bool>? shouldAbort = null)
+    {
+        if (!IsUnlinkedDirectory(path)) return null;
 
         var pending = new Stack<string>();
         var files = new List<string>();
-        pending.Push(stage);
+        pending.Push(path);
         long size = 0;
         while (pending.TryPop(out var directory))
         {
@@ -73,7 +80,7 @@ public static class CacheStaging
             }
         }
 
-        if (expiredBeforeUtc is not null && HasLease(stage)) return null;
+        if (shouldAbort?.Invoke() == true) return null;
 
         foreach (var file in files)
         {
@@ -83,7 +90,7 @@ public static class CacheStaging
                 File.SetAttributes(file, attributes & ~FileAttributes.ReadOnly);
         }
 
-        Directory.Delete(stage, recursive: true);
+        Directory.Delete(path, recursive: true);
         return size;
     }
 

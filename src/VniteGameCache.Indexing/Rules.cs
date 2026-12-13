@@ -95,6 +95,7 @@ public static class FileClassifier
 
         if (extension == ".exe") return FileRole.Executable;
         if (IsUnder(lower, "save") || IsUnder(lower, "savedata") || IsUnder(lower, "saves") || lower.EndsWith(".rpgsave", StringComparison.Ordinal)) return FileRole.Save;
+        if (IsEngineCriticalDataFile(lower)) return FileRole.ImmutableGameData;
         if (IsUnder(lower, "config") || extension is ".ini" or ".cfg" or ".json" or ".xml" or ".yaml" or ".yml") return FileRole.Config;
         if (IsUnder(lower, "screenshots") || extension is ".png" or ".jpg" or ".jpeg" or ".webp" && lower.Contains("screenshot", StringComparison.Ordinal)) return FileRole.Screenshot;
         if (IsUnder(lower, "mods") || IsUnder(lower, "mod")) return FileRole.Mod;
@@ -103,6 +104,16 @@ public static class FileClassifier
         if (IsUnder(lower, "cache") || IsUnder(lower, "shadercache")) return FileRole.GeneratedCache;
 
         return FileRole.ImmutableGameData;
+    }
+
+    public static bool IsEngineCriticalDataFile(string relativePath)
+    {
+        var lower = relativePath.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
+        if (!lower.EndsWith(".json", StringComparison.Ordinal)) return false;
+        return lower.StartsWith("data/", StringComparison.Ordinal) ||
+               lower.StartsWith("www/data/", StringComparison.Ordinal) ||
+               lower.Equals("package.json", StringComparison.Ordinal) ||
+               lower.Equals("www/package.json", StringComparison.Ordinal);
     }
 
     private static bool IsUnder(string lowerPath, string segment) =>
