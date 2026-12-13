@@ -17,11 +17,13 @@ public sealed partial class TranslationAssets(string root)
     public static TranslationAssets Default() => new(Path.Combine(
         VniteGameCache.Contracts.VgcPaths.DataRoot, "translation-assets"));
 
-    internal static bool ContainsLocalOnlyTranslations(string directoryPath, GameRecord? game)
+    internal static bool ContainsLocalOnlyTranslations(string directoryPath, GameRecord? game, ArchiveSourceRecord? archive = null)
     {
         if (!Directory.Exists(directoryPath)) return false;
         var rootInfo = new DirectoryInfo(directoryPath);
-        if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+        if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0) return true;
+        var baseline = archive != null && game != null
+            ? ReadBaseline(game with { CacheRoot = directoryPath }, archive) : null;
 
         var pending = new Stack<string>();
         pending.Push(directoryPath);
@@ -61,6 +63,13 @@ public sealed partial class TranslationAssets(string root)
                     continue;
                 }
 
+                if (archive != null)
+                {
+                    var member = NormalizeMember(Path.GetRelativePath(directoryPath, file));
+                    if (baseline == null || !baseline.TryGetValue(member, out var original) ||
+                        original.OriginalSHA256 != Hash(file)) return true;
+                    continue;
+                }
                 if (game is null || string.IsNullOrWhiteSpace(game.SourceRoot) || !Directory.Exists(game.SourceRoot))
                 {
                     return true;

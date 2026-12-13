@@ -75,6 +75,8 @@ public static partial class AgentProgram
         var games = new GameRepository(factory);
         var sources = new ArchiveSourceRepository(factory);
         var gameId = CandidateIds.GameIdFromSourceRoot(archivePath);
+        using var importLease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(gameId);
+        if (importLease == null) return 20;
         var existing = games.GetById(gameId);
         if (existing is not null)
         {

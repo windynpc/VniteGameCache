@@ -43,7 +43,9 @@ public sealed partial class CacheManagementService(
     {
         if (new ArchiveSourceRepository(factory).GetByGameId(gameId) is not null)
             return new CacheClearResult("archive_rebuild_requires_review", gameId, false, false, [], null);
-        var clear = ClearCache(new CacheClearRequest(gameId, Force: false, Reason: "clean_rebuild"));
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(gameId);
+        if (lease == null) return new CacheClearResult("cache_in_use", gameId, false, false, [], null);
+        var clear = ClearLocked(new CacheClearRequest(gameId, Force: false, Reason: "clean_rebuild"));
         if (!clear.Cleared)
         {
             return clear;
@@ -58,6 +60,13 @@ public sealed partial class CacheManagementService(
 
     public CacheClearResult ClearCache(CacheClearRequest request)
     {
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(request.GameId);
+        return lease == null ? new CacheClearResult("cache_in_use", request.GameId, false, false, [], null)
+            : ClearLocked(request);
+    }
+
+    private CacheClearResult ClearLocked(CacheClearRequest request)
+    {
         var game = new GameRepository(factory).GetById(request.GameId);
         if (game is null)
         {
@@ -65,13 +74,11 @@ public sealed partial class CacheManagementService(
         }
 
         if (game.CacheStatus is CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying ||
-            IsGameActuallyRunning(game, new GameRepository(factory), allowStateRepair: true))
+            game.CacheStatus == CacheStatus.Running)
         {
             return new CacheClearResult("cache_in_use", game.GameId, false, false, [], null);
         }
 
-        using var clearLock = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(game.GameId);
-        if (clearLock is null) return new CacheClearResult("cache_in_use", game.GameId, false, false, [], null);
 
         var detected = DetectUserData(game.CacheRoot, protectConfigFiles).ToList();
         if (new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null &&
@@ -138,6 +145,8 @@ public sealed partial class CacheManagementService(
     {
         var repository = new QuarantineRepository(factory);
         var entry = repository.GetById(quarantineId) ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "quarantine_not_found", $"Quarantine entry not found: {quarantineId}");
+        using var restoreLock = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(entry.GameId)
+            ?? throw new IOException("Game is in use");
         if (!Directory.Exists(entry.QuarantinePath))
         {
             throw new CacheException(CacheResultStatus.InvalidCachePath, "quarantine_path_missing", $"Quarantine path missing: {entry.QuarantinePath}");

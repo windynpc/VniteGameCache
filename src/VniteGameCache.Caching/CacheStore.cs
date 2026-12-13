@@ -58,7 +58,7 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
     {
         using var connection = factory.OpenConnection();
         Execute(connection, """
-            UPDATE games SET cache_status='Incomplete', updated_utc=$updated_utc WHERE game_id=$game_id;
+            UPDATE games SET cache_status='Incomplete', updated_utc=$updated_utc WHERE game_id=$game_id AND cache_status <> 'Running';
             """, ("$game_id", gameId), ("$updated_utc", Utc(DateTimeOffset.UtcNow)));
     }
 
@@ -66,7 +66,7 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
     {
         using var connection = factory.OpenConnection();
         Execute(connection, """
-            UPDATE games SET cache_status='Failed', updated_utc=$updated_utc WHERE game_id=$game_id;
+            UPDATE games SET cache_status='Failed', updated_utc=$updated_utc WHERE game_id=$game_id AND cache_status <> 'Running';
             """, ("$game_id", gameId), ("$updated_utc", Utc(DateTimeOffset.UtcNow)));
     }
 
@@ -78,7 +78,7 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
             UPDATE games
             SET cache_status='Ready', cache_revision=$cache_revision, cache_size_bytes=$cache_size_bytes,
                 last_cache_refresh_utc=$updated_utc, updated_utc=$updated_utc
-            WHERE game_id=$game_id;
+            WHERE game_id=$game_id AND cache_status <> 'Running' AND source_revision=$cache_revision;
             """, ("$game_id", gameId), ("$cache_revision", sourceRevision), ("$cache_size_bytes", cacheSizeBytes), ("$updated_utc", Utc(DateTimeOffset.UtcNow)));
         Execute(connection, transaction, """
             UPDATE task_records
@@ -132,7 +132,7 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
         command.Transaction = transaction;
         command.CommandText = sql;
         AddParameters(command, parameters);
-        command.ExecuteNonQuery();
+        if (command.ExecuteNonQuery() != 1) throw new IOException("Stale cache commit");
     }
 
     private static void AddParameters(SqliteCommand command, params (string Name, object? Value)[] parameters)

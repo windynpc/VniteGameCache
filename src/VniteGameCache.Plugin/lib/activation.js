@@ -284,6 +284,8 @@ async function deactivate(api) {
   activeRunningGameIds.clear()
   for (const ticket of pendingRuntimeRecovery.values()) clearTimeout(ticket.timer)
   pendingRuntimeRecovery.clear()
+  clearTimeout(pluginState.autoCleanupStartupTimeout)
+  pluginState.autoCleanupStartupTimeout = null
   if (pluginState.autoCleanupInterval) {
     clearInterval(pluginState.autoCleanupInterval)
     pluginState.autoCleanupInterval = null

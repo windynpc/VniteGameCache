@@ -233,7 +233,8 @@ function scheduleAutoCacheCleanup() {
     return
   }
 
-  setTimeout(() => {
+  pluginState.autoCleanupStartupTimeout = setTimeout(() => {
+    pluginState.autoCleanupStartupTimeout = null
     runAutoCacheCleanup('startup_delayed_120s')
   }, 120_000)
   pluginState.autoCleanupInterval = setInterval(() => {
@@ -242,7 +243,7 @@ function scheduleAutoCacheCleanup() {
 }
 
 async function runAutoCacheCleanup(reason) {
-  if (pluginState.autoCleanupRunning || !pluginState.apiRef) {
+  if (pluginState.autoCleanupRunning || !pluginState.apiRef || isMaintenanceModeEnabled()) {
     return
   }
 

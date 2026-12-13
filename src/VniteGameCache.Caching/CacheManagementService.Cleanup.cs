@@ -200,7 +200,8 @@ public sealed partial class CacheManagementService
                 continue;
             }
 
-            if (RuntimeGameLock.IsHeld(entry.GameId))
+            using var entryLock = RuntimeGameLock.TryAcquire(entry.GameId);
+            if (entryLock == null)
             {
                 items.Add(new QuarantineCleanupItemResult(entry.QuarantineId, entry.GameId, entry.QuarantinePath, "game_running", 0, null));
                 continue;
@@ -224,8 +225,8 @@ public sealed partial class CacheManagementService
                     }
 
                     var game = gameRepository.GetById(entry.GameId);
-                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath,
-                        new ArchiveSourceRepository(factory).GetByGameId(entry.GameId) is null ? game : null))
+                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath, game,
+                        new ArchiveSourceRepository(factory).GetByGameId(entry.GameId)))
                     {
                         items.Add(new QuarantineCleanupItemResult(
                             entry.QuarantineId,
