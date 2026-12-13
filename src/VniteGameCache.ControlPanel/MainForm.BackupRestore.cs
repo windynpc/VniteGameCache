@@ -116,7 +116,13 @@ internal sealed partial class MainForm
                     {
                         AddFileToArchive(archive, tempDbSnapshot, "data/vnite-game-cache.db");
                     }
-                    AddFileToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"), "config/settings.json");
+                    var settings = VgcSettingsStore.LoadWithDiagnostics().SettingsPath;
+                    if (File.Exists(settings)) AddFileToArchive(archive, settings, "config/settings.json");
+                    else
+                    {
+                        using var writer = new StreamWriter(archive.CreateEntry("config/settings.json").Open());
+                        writer.Write("{}");
+                    }
                     AddDirectoryToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers"), "launchers");
                     AddDirectoryToArchive(archive, _commandsRoot, "commands");
                 }
@@ -162,13 +168,14 @@ internal sealed partial class MainForm
                 using var reader = new StreamReader(config.Open());
                 var json = reader.ReadToEnd();
                 using var parsed = System.Text.Json.JsonDocument.Parse(json);
-                if (parsed.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                if (parsed.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                    System.Text.Json.JsonSerializer.Deserialize<VgcSettings>(json)?.SchemaVersion != 1)
                     throw new InvalidDataException("Invalid settings");
                 var path = VgcSettingsStore.LoadWithDiagnostics().SettingsPath;
-                var old = File.Exists(path) ? File.ReadAllText(path) : null;
+                var old = File.Exists(path) ? File.ReadAllBytes(path) : null;
                 SqliteMaintenance.RestoreAtomic(tempRestoreDb, databasePath,
                     () => AtomicFile.WriteAllText(path, json),
-                    () => { if (old == null) File.Delete(path); else AtomicFile.WriteAllText(path, old); });
+                    () => { if (old == null) File.Delete(path); else AtomicFile.WriteBytes(path, old); });
             }
             finally
             {

@@ -205,7 +205,8 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         PrepareTarget(profile, backup.BackupPath);
         var preRestore = Backup(profile.SaveProfileId, SaveBackupType.BeforeRestore, $"Automatic backup before restoring {backupId}.");
         ImportInto(profile, backup.BackupPath, false);
-        new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow);
+        try { new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow); }
+        catch (Exception ex) { throw new IOException($"存档已恢复，登记失败。恢复前备份位于 {preRestore.BackupPath}", ex); }
         return new SaveRestoreResult("restored", preRestore, backup.BackupPath);
     }
 

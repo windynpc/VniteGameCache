@@ -73,6 +73,15 @@ public sealed class MigrationRunner(SqliteConnectionFactory factory) : IMigratio
                 {
                     using var command = connection.CreateCommand();
                     command.Transaction = transaction;
+                    // Another process may have migrated after our first read.
+                    command.CommandText = "SELECT 1 FROM migration_history WHERE schema_version=$version";
+                    command.Parameters.AddWithValue("$version", migration.Version);
+                    if (command.ExecuteScalar() != null)
+                    {
+                        transaction.Commit();
+                        continue;
+                    }
+                    command.Parameters.Clear();
                     command.CommandText = migration.Sql;
                     command.ExecuteNonQuery();
 

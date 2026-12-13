@@ -154,7 +154,8 @@ public static class SqliteMaintenance
             throw new FileNotFoundException("Backup SQLite database not found.", backupPath);
         }
 
-        ValidateIntegrity(backupPath);
+        if (Path.GetFullPath(backupPath).Equals(Path.GetFullPath(targetDatabasePath),StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Cannot restore a database onto itself");
 
         var fullTarget = Path.GetFullPath(targetDatabasePath);
         var directory = Path.GetDirectoryName(fullTarget);
@@ -171,6 +172,8 @@ public static class SqliteMaintenance
         using var target = new SqliteConnection(new SqliteConnectionStringBuilder
             { DataSource = fullTarget, DefaultTimeout = 2, Pooling = false, Cache = SqliteCacheMode.Private }.ToString());
         source.Open();
+        using var snapshot = source.BeginTransaction(deferred: true);
+        ValidateIntegrity(source, snapshot);
         target.Open();
         using var gate = target.CreateCommand();
         // Keep the SQLite file lock across COMMIT and the backup API's own transaction.
@@ -188,18 +191,10 @@ public static class SqliteMaintenance
         }
     }
 
-    private static void ValidateIntegrity(string databasePath)
+    private static void ValidateIntegrity(SqliteConnection connection, SqliteTransaction snapshot)
     {
-        var builder = new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Private,
-            Pooling = false
-        };
-        using var connection = new SqliteConnection(builder.ToString());
-        connection.Open();
         using var command = connection.CreateCommand();
+        command.Transaction = snapshot;
         command.CommandText = "PRAGMA integrity_check;";
         var result = command.ExecuteScalar()?.ToString();
         if (result == "ok")
