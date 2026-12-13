@@ -140,9 +140,26 @@ try {
     $scriptRoot = Join-Path $packageRoot 'scripts'
     New-Item -ItemType Directory -Path $binRoot, $pluginRoot, $scriptRoot -Force | Out-Null
 
-    Get-ChildItem -LiteralPath $publishRoot -Directory | ForEach-Object {
-        Copy-Item -Path (Join-Path $_.FullName '*') -Destination $binRoot -Recurse -Force
+    $provider = 'SQLitePCLRaw.provider.e_sqlite3.dll'
+    $windowsHash = '04D57C32E7F780A9040776B8B0DC6BA59D42DFCC9363521AC4FD6B800B6DE500'
+    $portableHash = '82238D46BCA0CA8B2D57C3EC6FD6F0BCBD7A2DC2F7343A5377E0469112DBA474'
+    foreach ($project in Get-ChildItem -LiteralPath $publishRoot -Directory) {
+        foreach ($file in Get-ChildItem -LiteralPath $project.FullName -Recurse -File) {
+            $relative = [IO.Path]::GetRelativePath($project.FullName,$file.FullName)
+            $dest = Join-Path $binRoot $relative
+            $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+            if ($relative -eq $provider) {
+                if ($hash -eq $portableHash -and $project.Name -eq 'VniteGameCache.Agent') { continue }
+                if ($hash -ne $windowsHash) { throw "Unexpected SQLite provider asset $hash" }
+            }
+            if ((Test-Path -LiteralPath $dest) -and (Get-FileHash -LiteralPath $dest).Hash -ne $hash) {
+                throw "Conflicting published files: $relative"
+            }
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+        }
     }
+    if ((Get-FileHash -LiteralPath (Join-Path $binRoot $provider)).Hash -ne $windowsHash) { throw 'Missing Windows provider' }
 
     Get-ChildItem -LiteralPath $binRoot -Recurse -File -Filter *.pdb |
         Remove-Item -Force

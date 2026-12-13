@@ -3,7 +3,7 @@
 ## Requirements
 
 - Windows 10 or Windows 11
-- .NET 8 SDK
+- .NET 10 SDK
 - Node.js 20 or later
 - PowerShell 7 or Windows PowerShell 5.1
 

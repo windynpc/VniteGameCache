@@ -41,7 +41,7 @@ public static class AtomicFile
         try
         {
             File.WriteAllBytes(tempPath, bytes);
-            File.Move(tempPath, fullPath, overwrite: overwrite);
+            File.Move(tempPath, fullPath, overwrite: true);
         }
         finally
         {
