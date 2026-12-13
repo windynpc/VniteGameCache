@@ -169,6 +169,7 @@ public sealed partial class CacheManagementService
         }
 
         var repository = new QuarantineRepository(factory);
+        var gameRepository = new GameRepository(factory);
         var expiredBefore = DateTimeOffset.UtcNow.AddDays(-retentionDays);
         var entries = repository.ListActive()
             .Where(entry => entry.CreatedUtc <= expiredBefore)
@@ -179,14 +180,62 @@ public sealed partial class CacheManagementService
 
         foreach (var entry in entries)
         {
+            if (entry.ContainsPossibleSaveData ||
+                string.Equals(entry.Reason, "auto_lru_user_data", StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(new QuarantineCleanupItemResult(
+                    entry.QuarantineId,
+                    entry.GameId,
+                    entry.QuarantinePath,
+                    "protected_save_data",
+                    0,
+                    "Possible save data quarantine entries are never auto-deleted by retention days."));
+                continue;
+            }
+
             if (HasActiveTask(entry.GameId))
             {
                 items.Add(new QuarantineCleanupItemResult(entry.QuarantineId, entry.GameId, entry.QuarantinePath, "active_task", 0, null));
                 continue;
             }
 
+            if (RuntimeGameLock.IsHeld(entry.GameId))
+            {
+                items.Add(new QuarantineCleanupItemResult(entry.QuarantineId, entry.GameId, entry.QuarantinePath, "game_running", 0, null));
+                continue;
+            }
+
             try
             {
+                if (Directory.Exists(entry.QuarantinePath))
+                {
+                    if (DetectUserData(entry.QuarantinePath, includeConfigData: false).Count > 0 ||
+                        ContainsPossibleSaveFile(entry.QuarantinePath))
+                    {
+                        items.Add(new QuarantineCleanupItemResult(
+                            entry.QuarantineId,
+                            entry.GameId,
+                            entry.QuarantinePath,
+                            "protected_save_data",
+                            0,
+                            "Detected possible save files in quarantine directory; preserved permanently."));
+                        continue;
+                    }
+
+                    var game = gameRepository.GetById(entry.GameId);
+                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath, game))
+                    {
+                        items.Add(new QuarantineCleanupItemResult(
+                            entry.QuarantineId,
+                            entry.GameId,
+                            entry.QuarantinePath,
+                            "protected_local_translation",
+                            0,
+                            "Detected local-only translation assets in quarantine directory; preserved permanently."));
+                        continue;
+                    }
+                }
+
                 var stats = DirectoryStats(entry.QuarantinePath);
                 if (Directory.Exists(entry.QuarantinePath))
                 {
@@ -204,7 +253,7 @@ public sealed partial class CacheManagementService
         }
 
         var freeAfter = availableFreeSpaceProvider(FindPrimaryCacheRoot() ?? AppContext.BaseDirectory);
-        var failedCount = items.Count(item => item.Status != "deleted");
+        var failedCount = items.Count(item => item.Status is not ("deleted" or "protected_save_data" or "protected_local_translation"));
         return new QuarantineCleanupResult(
             failedCount == 0 ? "cleaned" : "partial",
             retentionDays,
@@ -214,6 +263,23 @@ public sealed partial class CacheManagementService
             deletedBytes,
             Math.Max(0, freeAfter - freeBefore),
             items);
+    }
+
+    private static bool ContainsPossibleSaveFile(string root)
+    {
+        if (!Directory.Exists(root)) return false;
+        foreach (var file in EnumerateFilesWithoutReparsePoints(root))
+        {
+            var ext = Path.GetExtension(file);
+            if (ext.Equals(".sav", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".rpgsave", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".rvdata2", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".rxdata", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private (int Count, long Bytes, List<string> Errors) CleanupExpiredStaging()

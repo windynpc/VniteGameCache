@@ -753,7 +753,7 @@ public sealed class CachingTests
         var quarantineRoot = Path.Combine(fixture.Root, "Quarantine");
         var quarantinePath = Path.Combine(quarantineRoot, "old");
         Directory.CreateDirectory(quarantinePath);
-        File.WriteAllText(Path.Combine(quarantinePath, "save.sav"), "save");
+        File.WriteAllText(Path.Combine(quarantinePath, "data.bin"), "body");
         fixture.CreateSource("Game.exe");
         fixture.CreateGameOnly();
         var repository = new QuarantineRepository(fixture.Factory);
@@ -767,7 +767,7 @@ public sealed class CachingTests
             CreatedUtc = DateTimeOffset.UtcNow.AddDays(-31),
             SizeBytes = 4,
             FileCount = 1,
-            ContainsPossibleSaveData = true
+            ContainsPossibleSaveData = false
         });
 
         var disabled = fixture.Management.CleanupExpiredQuarantine(0);
@@ -783,6 +783,79 @@ public sealed class CachingTests
         Assert.Equal(1, cleaned.DeletedCount);
         Assert.Null(repository.GetById("q-old"));
         Assert.False(Directory.Exists(quarantinePath));
+    }
+
+    [Fact]
+    public void Expired_quarantine_cleanup_never_deletes_possible_save_data_or_local_only_translations()
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe");
+        fixture.CreateGameOnly();
+        var repository = new QuarantineRepository(fixture.Factory);
+        var quarantineRoot = Path.Combine(fixture.Root, "Quarantine");
+
+        var flaggedSaveDir = Path.Combine(quarantineRoot, "q-flagged-save");
+        Directory.CreateDirectory(flaggedSaveDir);
+        File.WriteAllText(Path.Combine(flaggedSaveDir, "body.bin"), "body");
+        repository.Create(new QuarantineEntryRecord
+        {
+            QuarantineId = "q-flagged-save",
+            GameId = "game-1",
+            OriginalCacheRoot = fixture.CacheRoot,
+            QuarantinePath = flaggedSaveDir,
+            Reason = "manual_clear",
+            CreatedUtc = DateTimeOffset.UtcNow.AddDays(-120),
+            SizeBytes = 4,
+            FileCount = 1,
+            ContainsPossibleSaveData = true
+        });
+
+        var detectedSaveDir = Path.Combine(quarantineRoot, "q-detected-save");
+        Directory.CreateDirectory(detectedSaveDir);
+        File.WriteAllText(Path.Combine(detectedSaveDir, "slot1.rpgsave"), "save-data");
+        repository.Create(new QuarantineEntryRecord
+        {
+            QuarantineId = "q-detected-save",
+            GameId = "game-1",
+            OriginalCacheRoot = fixture.CacheRoot,
+            QuarantinePath = detectedSaveDir,
+            Reason = "manual_clear",
+            CreatedUtc = DateTimeOffset.UtcNow.AddDays(-120),
+            SizeBytes = 9,
+            FileCount = 1,
+            ContainsPossibleSaveData = false
+        });
+
+        var localTranslationDir = Path.Combine(quarantineRoot, "q-local-trans");
+        Directory.CreateDirectory(localTranslationDir);
+        File.WriteAllText(Path.Combine(localTranslationDir, "ManualTransFile.json"), "{\"k\":\"v\"}");
+        repository.Create(new QuarantineEntryRecord
+        {
+            QuarantineId = "q-local-trans",
+            GameId = "game-1",
+            OriginalCacheRoot = fixture.CacheRoot,
+            QuarantinePath = localTranslationDir,
+            Reason = "manual_clear",
+            CreatedUtc = DateTimeOffset.UtcNow.AddDays(-120),
+            SizeBytes = 9,
+            FileCount = 1,
+            ContainsPossibleSaveData = false
+        });
+
+        var result = fixture.Management.CleanupExpiredQuarantine(30);
+        Assert.Equal("cleaned", result.Status);
+        Assert.Equal(0, result.DeletedCount);
+        Assert.Equal(0, result.FailedCount);
+        Assert.Equal(3, result.ScannedCount);
+        Assert.Contains(result.Items, i => i.QuarantineId == "q-flagged-save" && i.Status == "protected_save_data");
+        Assert.Contains(result.Items, i => i.QuarantineId == "q-detected-save" && i.Status == "protected_save_data");
+        Assert.Contains(result.Items, i => i.QuarantineId == "q-local-trans" && i.Status == "protected_local_translation");
+        Assert.True(Directory.Exists(flaggedSaveDir));
+        Assert.True(Directory.Exists(detectedSaveDir));
+        Assert.True(Directory.Exists(localTranslationDir));
+        Assert.NotNull(repository.GetById("q-flagged-save"));
+        Assert.NotNull(repository.GetById("q-detected-save"));
+        Assert.NotNull(repository.GetById("q-local-trans"));
     }
 
     [Fact]

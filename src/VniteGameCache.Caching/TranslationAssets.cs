@@ -17,6 +17,79 @@ public sealed partial class TranslationAssets(string root)
     public static TranslationAssets Default() => new(Path.Combine(
         Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "translation-assets"));
 
+    internal static bool ContainsLocalOnlyTranslations(string directoryPath, GameRecord? game)
+    {
+        if (!Directory.Exists(directoryPath)) return false;
+        var rootInfo = new DirectoryInfo(directoryPath);
+        if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+
+        var pending = new Stack<string>();
+        pending.Push(directoryPath);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            IEnumerable<string> subDirs;
+            IEnumerable<string> files;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(current);
+                files = Directory.EnumerateFiles(current);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return true;
+            }
+
+            foreach (var dir in subDirs)
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0)
+                {
+                    pending.Push(dir);
+                }
+            }
+
+            foreach (var file in files)
+            {
+                var fileName = Path.GetFileName(file);
+                if (!Names.Any(name => string.Equals(name, fileName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+
+                if (game is null || string.IsNullOrWhiteSpace(game.SourceRoot) || !Directory.Exists(game.SourceRoot))
+                {
+                    return true;
+                }
+
+                var relative = Path.GetRelativePath(directoryPath, file).Replace('\\', '/');
+                var sourceFile = SafePath(game.SourceRoot, relative);
+                if (sourceFile is null || !File.Exists(sourceFile))
+                {
+                    return true;
+                }
+
+                try
+                {
+                    if (!string.Equals(Hash(file), Hash(sourceFile), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     public void Protect(GameRecord game, IReadOnlyList<FileEntryRecord> index, bool archiveSource = false,
         string? sideRoot = null, IReadOnlyList<string>? sourceRoots = null, ArchiveSourceRecord? archive = null)
     {
