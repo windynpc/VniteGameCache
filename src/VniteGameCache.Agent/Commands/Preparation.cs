@@ -8,27 +8,126 @@ namespace VniteGameCache.Agent;
 
 public static partial class AgentProgram
 {
-    private static (string Code, string Message)? EnsureFreshIndexForPrepareLaunch(
+    internal sealed record PrepareIndexOutcome(
+        (string Code, string Message)? Error,
+        IReadOnlyList<FileEntryRecord>? PreloadedFiles,
+        bool OfflineLaunch,
+        VerificationPolicy EffectiveVerification);
+
+    internal static LaunchPolicy ResolveEffectiveLaunchPolicy(GameRecord game, VgcSettings settings)
+    {
+        if (game.LaunchPolicy != LaunchPolicy.FastLaunch)
+        {
+            return game.LaunchPolicy;
+        }
+
+        if (VgcSettingsStore.TryNormalizeLaunchPolicy(settings.DefaultLaunchPolicy, out var normalized) &&
+            normalized is not null &&
+            Enum.TryParse<LaunchPolicy>(normalized, ignoreCase: false, out var globalPolicy))
+        {
+            return globalPolicy;
+        }
+
+        return LaunchPolicy.FastLaunch;
+    }
+
+    internal static bool IsLocalCacheExecutableReady(GameRecord game)
+    {
+        if (string.IsNullOrWhiteSpace(game.CacheRoot) || !Directory.Exists(game.CacheRoot))
+        {
+            return false;
+        }
+
+        var relative = ResolveExecutableRelativePathWithoutSourceIo(game);
+        if (string.IsNullOrWhiteSpace(relative))
+        {
+            return false;
+        }
+
+        var cacheRoot = Path.GetFullPath(game.CacheRoot);
+        var cacheExecutable = Path.GetFullPath(Path.Combine(cacheRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
+        var prefix = cacheRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return cacheExecutable.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && File.Exists(cacheExecutable);
+    }
+
+    private static string? ResolveExecutableRelativePathWithoutSourceIo(GameRecord game)
+    {
+        if (!string.IsNullOrWhiteSpace(game.ExecutableRelativePath))
+        {
+            return game.ExecutableRelativePath.Replace('\\', '/');
+        }
+
+        if (string.IsNullOrWhiteSpace(game.ExecutablePath))
+        {
+            return "Game.exe";
+        }
+
+        if (!Path.IsPathRooted(game.ExecutablePath))
+        {
+            return game.ExecutablePath.Replace('\\', '/');
+        }
+
+        if (string.IsNullOrWhiteSpace(game.SourceRoot))
+        {
+            return null;
+        }
+
+        var relative = Path.GetRelativePath(game.SourceRoot, game.ExecutablePath).Replace('\\', '/');
+        if (relative.StartsWith("../", StringComparison.Ordinal) || relative == ".." || Path.IsPathRooted(relative))
+        {
+            return null;
+        }
+
+        return relative;
+    }
+
+    internal static PrepareIndexOutcome EnsureFreshIndexForPrepareLaunch(
         SqliteConnectionFactory factory,
         GameRecord game,
+        LaunchPolicy launchPolicy,
+        VerificationPolicy baseVerification,
         CancellationToken cancellationToken)
     {
+        var effectiveVerification = launchPolicy == LaunchPolicy.StrictLaunch && baseVerification == VerificationPolicy.Fast
+            ? VerificationPolicy.Standard
+            : baseVerification;
         var files = new FileEntryRepository(factory).ListByGame(game.GameId);
+        if (launchPolicy == LaunchPolicy.OfflineLaunch &&
+            game.CacheStatus == CacheStatus.Ready &&
+            game.SourceRevision == game.CacheRevision &&
+            files.Count > 0 &&
+            IsLocalCacheExecutableReady(game))
+        {
+            return new PrepareIndexOutcome(null, files, OfflineLaunch: true, effectiveVerification);
+        }
+
         var requiresIndex = files.Count == 0;
-        if (!requiresIndex && game.CacheStatus == CacheStatus.Ready && game.SourceRevision == game.CacheRevision)
+        if (!requiresIndex &&
+            (launchPolicy == LaunchPolicy.StrictLaunch ||
+             (game.CacheStatus == CacheStatus.Ready && game.SourceRevision == game.CacheRevision)))
         {
             var directories = new DirectoryFingerprintRepository(factory).ListByGame(game.GameId);
             var probe = new SourceQuickProbe().Probe(game, files, directories);
-            requiresIndex = probe.Status is SourceQuickProbeStatus.Changed or SourceQuickProbeStatus.InsufficientBaseline;
             if (probe.Status == SourceQuickProbeStatus.Unavailable)
             {
-                return null;
+                if (launchPolicy == LaunchPolicy.StrictLaunch)
+                {
+                    return new PrepareIndexOutcome(
+                        ("source_unavailable", $"StrictLaunch requires an accessible source root: {game.SourceRoot}"),
+                        null,
+                        OfflineLaunch: false,
+                        effectiveVerification);
+                }
+
+                return new PrepareIndexOutcome(null, files, OfflineLaunch: false, effectiveVerification);
             }
+
+            requiresIndex = probe.Status is SourceQuickProbeStatus.Changed or SourceQuickProbeStatus.InsufficientBaseline;
         }
 
         if (!requiresIndex)
         {
-            return null;
+            return new PrepareIndexOutcome(null, files, OfflineLaunch: false, effectiveVerification);
         }
 
         var manifestRoot = Environment.GetEnvironmentVariable("VGC_MANIFEST_ROOT") ??
@@ -40,11 +139,12 @@ public static partial class AgentProgram
             new ManifestBuilder(),
             indexingOptions);
         var result = service.IndexGame(game.GameId, null, cancellationToken);
-        return result.Status switch
+        var error = result.Status switch
         {
-            ManifestStatus.Complete or ManifestStatus.CompleteWithWarnings => null,
+            ManifestStatus.Complete or ManifestStatus.CompleteWithWarnings => ((string Code, string Message)?)null,
             _ => ("index_failed", result.ErrorMessage ?? $"Indexing failed: {result.Status}")
         };
+        return new PrepareIndexOutcome(error, PreloadedFiles: null, OfflineLaunch: false, effectiveVerification);
     }
 
     private static async Task<int> IndexGameAsync(string[] args)
@@ -102,9 +202,7 @@ public static partial class AgentProgram
         });
 
         var result = service.IndexGame(gameId, progress, cancellation.Token);
-        var resultJsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
-        resultJsonOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, resultJsonOptions));
+        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, SnakeCaseEnumJsonOptions));
         return result.Status switch
         {
             ManifestStatus.Complete or ManifestStatus.CompleteWithWarnings => 0,
@@ -181,21 +279,23 @@ public static partial class AgentProgram
             await Console.Error.WriteLineAsync("Game cache is already in use.");
             return 20;
         }
-        if (game is not null)
+        IReadOnlyList<FileEntryRecord>? preloadedFiles = null;
+        if (game is not null && archiveSource is null)
         {
-            var indexError = archiveSource is null ? EnsureFreshIndexForPrepareLaunch(factory, game, cancellation.Token) : null;
+            var indexOutcome = EnsureFreshIndexForPrepareLaunch(factory, game, LaunchPolicy.FastLaunch, verification, cancellation.Token);
             if (cancellation.IsCancellationRequested) return 50;
-            if (indexError is not null)
+            if (indexOutcome.Error is not null)
             {
-                await Console.Error.WriteLineAsync(indexError.Value.Message);
+                await Console.Error.WriteLineAsync(indexOutcome.Error.Value.Message);
                 return 20;
             }
+            preloadedFiles = indexOutcome.PreloadedFiles;
         }
         var requestId = Guid.NewGuid();
         var result = game is not null && archiveSource is not null
             ? await ArchiveCachePreparer.PrepareAsync(game, archiveSource, minimumFreeSpace, cancellation.Token, requestId)
             : await CreateCacheService(factory, minimumFreeSpace).PrepareCacheAsync(
-                new CacheRequest(requestId, gameId, forceRefresh, verification), cancellation.Token);
+                new CacheRequest(requestId, gameId, forceRefresh, verification, PreloadedFiles: preloadedFiles), cancellation.Token);
         if (game is not null && archiveSource is not null &&
             result.Status is CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady)
         {
@@ -211,9 +311,7 @@ public static partial class AgentProgram
                 pendingManualSaveBackup: null,
                 updatedUtc: now, expectedRevision: game.SourceRevision);
         }
-        var resultJsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
-        resultJsonOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, resultJsonOptions));
+        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, SnakeCaseEnumJsonOptions));
         return result.Status switch
         {
             CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady => 0,

@@ -7,6 +7,8 @@ namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
 {
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
+
     private void ToggleMaintenanceMode()
     {
         var enabled = IsMaintenanceModeEnabled();
@@ -18,7 +20,7 @@ internal sealed partial class MainForm
                 enabled = true,
                 reason = "control_panel_manual",
                 updated_utc = DateTimeOffset.UtcNow
-            }, new JsonSerializerOptions { WriteIndented = true });
+            }, IndentedJsonOptions);
             WriteAllTextAtomic(_maintenanceModePath, payload);
             MessageBox.Show(this, "维护模式已开启。自动接管、自动迁移和自动批量写入会暂停；手动修复仍可使用。", "维护模式", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -61,7 +63,7 @@ internal sealed partial class MainForm
                 enabled = true,
                 reason,
                 updated_utc = DateTimeOffset.UtcNow
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            }, IndentedJsonOptions));
         }
         else
         {

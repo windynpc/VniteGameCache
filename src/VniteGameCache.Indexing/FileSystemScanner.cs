@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
 using VniteGameCache.Persistence;
 
 namespace VniteGameCache.Indexing;
@@ -53,12 +54,29 @@ public sealed class FileSystemScanner
             var aggregateSize = 0L;
             DateTimeOffset? latestModified = null;
 
-            IEnumerable<string> childDirectories;
-            IEnumerable<string> childFiles;
+            var childDirectories = new List<ScannedDiskEntry>();
+            var childFiles = new List<ScannedDiskEntry>();
             try
             {
-                childDirectories = Directory.EnumerateDirectories(absoluteDirectory).ToList();
-                childFiles = Directory.EnumerateFiles(absoluteDirectory).ToList();
+                var enumerable = new FileSystemEnumerable<ScannedDiskEntry>(
+                    absoluteDirectory,
+                    (ref FileSystemEntry entry) => new ScannedDiskEntry(
+                        entry.ToFullPath(),
+                        entry.IsDirectory,
+                        entry.Attributes,
+                        entry.Length,
+                        new DateTimeOffset(entry.LastWriteTimeUtc.UtcDateTime, TimeSpan.Zero)),
+                    new EnumerationOptions
+                    {
+                        RecurseSubdirectories = false,
+                        AttributesToSkip = 0,
+                        IgnoreInaccessible = false
+                    });
+                foreach (var item in enumerable)
+                {
+                    if (item.IsDirectory) childDirectories.Add(item);
+                    else childFiles.Add(item);
+                }
             }
             catch (UnauthorizedAccessException error)
             {
@@ -71,39 +89,26 @@ public sealed class FileSystemScanner
                 return new DirectoryStats(0, null);
             }
 
-            foreach (var filePath in childFiles)
+            foreach (var fileEntry in childFiles)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var relativePath = PathNormalizer.ToRelativePath(sourceRoot, filePath);
+                var relativePath = PathNormalizer.ToRelativePath(sourceRoot, fileEntry.FullPath);
                 var exclusion = matcher.Match(relativePath);
                 if (exclusion is not null) exclusions.Add(exclusion);
 
-                try
-                {
-                    var info = new FileInfo(filePath);
-                    var modified = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
-                    var role = FileClassifier.Classify(relativePath, exclusion);
-                    files.Add(new ScannedFile(relativePath, info.Length, modified, role));
-                    directFileCount++;
-                    counters.FileCount++;
-                    counters.ProcessedBytes += info.Length;
-                    if (role != FileRole.Excluded) aggregateSize += info.Length;
-                    latestModified = Max(latestModified, modified);
-                }
-                catch (UnauthorizedAccessException error)
-                {
-                    warnings.Add(new IndexingWarning(IndexingErrorCode.AccessDenied, relativePath, error.Message));
-                }
-                catch (IOException error)
-                {
-                    warnings.Add(new IndexingWarning(IndexingErrorCode.EnumerationFailed, relativePath, error.Message));
-                }
+                var role = FileClassifier.Classify(relativePath, exclusion);
+                files.Add(new ScannedFile(relativePath, fileEntry.Length, fileEntry.ModifiedUtc, role));
+                directFileCount++;
+                counters.FileCount++;
+                counters.ProcessedBytes += fileEntry.Length;
+                if (role != FileRole.Excluded) aggregateSize += fileEntry.Length;
+                latestModified = Max(latestModified, fileEntry.ModifiedUtc);
             }
 
-            foreach (var directoryPath in childDirectories)
+            foreach (var directoryEntry in childDirectories)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var relativePath = PathNormalizer.ToRelativePath(sourceRoot, directoryPath);
+                var relativePath = PathNormalizer.ToRelativePath(sourceRoot, directoryEntry.FullPath);
                 var exclusion = matcher.Match(relativePath + "/");
                 if (exclusion is not null)
                 {
@@ -112,8 +117,7 @@ public sealed class FileSystemScanner
                     continue;
                 }
 
-                var attributes = File.GetAttributes(directoryPath);
-                if (!options.FollowReparsePoints && attributes.HasFlag(FileAttributes.ReparsePoint))
+                if (!options.FollowReparsePoints && directoryEntry.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
                     warnings.Add(new IndexingWarning(IndexingErrorCode.ReparsePointSkipped, relativePath, "Reparse point skipped."));
                     directDirectoryCount++;
@@ -122,7 +126,7 @@ public sealed class FileSystemScanner
 
                 directDirectoryCount++;
                 counters.DirectoryCount++;
-                var childStats = Walk(directoryPath, relativePath);
+                var childStats = Walk(directoryEntry.FullPath, relativePath);
                 aggregateSize += childStats.AggregateSizeBytes;
                 latestModified = Max(latestModified, childStats.LatestKnownModifiedUtc);
             }
@@ -140,6 +144,13 @@ public sealed class FileSystemScanner
         if (right is null) return left;
         return left > right ? left : right;
     }
+
+    private sealed record ScannedDiskEntry(
+        string FullPath,
+        bool IsDirectory,
+        FileAttributes Attributes,
+        long Length,
+        DateTimeOffset ModifiedUtc);
 
     private sealed record DirectoryStats(long AggregateSizeBytes, DateTimeOffset? LatestKnownModifiedUtc);
 

@@ -182,6 +182,17 @@ public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepos
         if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
     }
 
+    public void UpdateLaunchPolicy(string gameId, LaunchPolicy policy, DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE games SET launch_policy = $launch_policy, updated_utc = $updated_utc WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$launch_policy", DbConvert.Enum(policy));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
     public void UpdateLaunchTarget(
         string gameId,
         string sourceRoot,

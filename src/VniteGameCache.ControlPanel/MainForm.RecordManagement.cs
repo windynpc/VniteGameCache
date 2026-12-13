@@ -179,7 +179,7 @@ internal sealed partial class MainForm
             command = "adopt-existing-apply",
             max_count = 100,
             requested_utc = DateTimeOffset.UtcNow
-        }, new JsonSerializerOptions { WriteIndented = true });
+        }, IndentedJsonOptions);
         WriteAllTextAtomic(requestPath, payload);
         _adoptStatus.Text = "已写入接管请求；等待 Vnite 插件处理，稍后会自动刷新";
         var refreshTimer = new System.Windows.Forms.Timer { Interval = 12_000 };

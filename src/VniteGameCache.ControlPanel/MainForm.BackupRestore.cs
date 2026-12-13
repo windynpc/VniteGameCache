@@ -247,7 +247,7 @@ internal sealed partial class MainForm
                 ["simulated_filter_result"] = filtered.Count,
                 ["simulated_filter_ms"] = watch.ElapsedMilliseconds
             };
-            File.WriteAllText(jsonPath, JsonSerializer.Serialize(checks, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8);
+            File.WriteAllText(jsonPath, JsonSerializer.Serialize(checks, IndentedJsonOptions), Encoding.UTF8);
             File.WriteAllLines(reportPath,
             [
                 "# Phase 7.3 Release Validation",

@@ -6,6 +6,7 @@ namespace VniteGameCache.Launching;
 internal sealed class LaunchFeedback
 {
     public string? Preparation { get; set; }
+    public bool OfflineLaunch { get; set; }
     public string? TranslationNotice { get; set; }
     public VgcLaunchMode? PreferredMode { get; set; }
     public ResolvedLaunchPlan? Plan { get; set; }
@@ -19,6 +20,7 @@ internal sealed class LaunchFeedback
     {
         var cache = Preparation switch
         {
+            "CacheAlreadyReady" when OfflineLaunch => "纯本地 SSD 缓存命中（未检查源更新） → ",
             "CacheAlreadyReady" => "SSD 缓存命中 → ",
             "Success" => "冷缓存准备完成 → ",
             _ => ""

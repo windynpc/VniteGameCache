@@ -135,8 +135,13 @@ public sealed class RobocopyCommandBuilder(string logRoot)
         {
             plan.SourceRoot,
             plan.CacheRoot,
-            "/E",
-            "/Z",
+            "/E"
+        };
+        if (Environment.GetEnvironmentVariable("VGC_ROBOCOPY_NO_Z") != "1")
+        {
+            args.Add("/Z");
+        }
+        args.AddRange([
             "/FFT",
             "/R:2",
             "/W:2",
@@ -146,7 +151,7 @@ public sealed class RobocopyCommandBuilder(string logRoot)
             "/XJ",
             "/TEE",
             $"/LOG:{logPath}"
-        };
+        ]);
         return new RobocopyCommand(plan.SourceRoot, plan.CacheRoot, args, logPath);
     }
 }

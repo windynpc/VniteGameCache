@@ -16,7 +16,7 @@ internal sealed partial class MainForm
             max_count = maxCount,
             selected_game_ids = selectedGameIds,
             requested_utc = DateTimeOffset.UtcNow
-        }, new JsonSerializerOptions { WriteIndented = true });
+        }, IndentedJsonOptions);
         WriteAllTextAtomic(requestPath, payload);
         _adoptStatus.Text = "已写入接管请求；等待 Vnite 插件处理，稍后会自动刷新";
     }
@@ -50,7 +50,7 @@ internal sealed partial class MainForm
             dry_run = !apply,
             selected_game_ids = selectedIds,
             requested_utc = DateTimeOffset.UtcNow
-        }, new JsonSerializerOptions { WriteIndented = true });
+        }, IndentedJsonOptions);
         WriteAllTextAtomic(requestPath, payload);
         _adoptStatus.Text = apply
             ? "已写入一键安全修复请求；等待 Vnite 插件处理"
@@ -189,7 +189,7 @@ internal sealed partial class MainForm
             delete_plugin_record = deletePluginRecord,
             selected_game_ids = gameIds,
             requested_utc = requestedUtc
-        }, new JsonSerializerOptions { WriteIndented = true });
+        }, IndentedJsonOptions);
         WriteAllTextAtomic(resultPath, JsonSerializer.Serialize(new { status = "pending", request_id = requestId, requested_utc = requestedUtc }));
         WriteAllTextAtomic(requestPath, payload);
         _adoptStatus.Text = dryRun

@@ -21,6 +21,7 @@ public interface IGameRepository
         DateTimeOffset updatedUtc, long? expectedRevision = null);
     void UpdateManagementIntent(string gameId, ManagementIntent intent, DateTimeOffset updatedUtc);
     void UpdateLaunchModeOverride(string gameId, GameLaunchModeOverride mode, DateTimeOffset updatedUtc);
+    void UpdateLaunchPolicy(string gameId, LaunchPolicy policy, DateTimeOffset updatedUtc);
     void UpdateLaunchTarget(
         string gameId,
         string sourceRoot,

@@ -69,6 +69,17 @@ async function syncSharedSettings(api) {
   }
   const minimumFreeSpaceMb = await numberValue('minimumFreeSpaceMb', 10240)
   const cacheMaxTotalMb = await numberValue('cacheMaxTotalMb', 0)
+  let existingDefaultLaunchPolicy = null
+  try {
+    if (fs.existsSync(settingsPath)) {
+      const existing = JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+      const candidate = typeof existing?.default_launch_policy === 'string' ? existing.default_launch_policy.trim() : ''
+      if (candidate === 'FastLaunch' || candidate === 'OfflineLaunch' || candidate === 'StrictLaunch') {
+        existingDefaultLaunchPolicy = candidate
+      }
+    }
+  } catch {
+  }
   const settings = {
     schema_version: 1,
     database_path: process.env.VGC_DB_PATH || '',
@@ -81,6 +92,7 @@ async function syncSharedSettings(api) {
     log_root: path.join(root, 'logs'),
     commands_root: path.join(root, 'commands'),
     default_launch_mode: normalizeLaunchMode(await stringValue('defaultLaunchMode', 'Direct')),
+    ...(existingDefaultLaunchPolicy ? { default_launch_policy: existingDefaultLaunchPolicy } : {}),
     mtool_executable_path: await stringValue('mtoolExecutablePath'),
     updated_utc: new Date().toISOString()
   }

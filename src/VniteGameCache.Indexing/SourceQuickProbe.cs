@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using VniteGameCache.Persistence;
 
 namespace VniteGameCache.Indexing;
@@ -19,6 +20,7 @@ public sealed class SourceQuickProbe
 {
     private const int MaxSentinelFiles = 96;
     private const int MaxShallowDirectories = 64;
+    private const int MaxProbeConcurrency = 4;
     private static readonly TimeSpan TimestampTolerance = TimeSpan.FromSeconds(2);
 
     public SourceQuickProbeResult Probe(
@@ -36,53 +38,114 @@ public sealed class SourceQuickProbe
             return new SourceQuickProbeResult(SourceQuickProbeStatus.InsufficientBaseline, "source_probe_baseline_missing");
         }
 
-        try
+        var sentinelFiles = SelectSentinelFiles(files);
+        var sentinelOutcome = ProbeParallel(sentinelFiles, file =>
         {
-            foreach (var file in SelectSentinelFiles(files))
+            var relativePath = NormalizeRelativePath(file.RelativePath);
+            var absolutePath = ResolveUnderRoot(game.SourceRoot, relativePath);
+            if (!File.Exists(absolutePath))
             {
-                var relativePath = NormalizeRelativePath(file.RelativePath);
-                var absolutePath = ResolveUnderRoot(game.SourceRoot, relativePath);
-                if (!File.Exists(absolutePath))
-                {
-                    return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_missing", relativePath);
-                }
-
-                var info = new FileInfo(absolutePath);
-                if (info.Length != file.SizeBytes)
-                {
-                    return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_size_changed", relativePath);
-                }
-
-                var modifiedUtc = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
-                if ((modifiedUtc - file.ModifiedUtc).Duration() > TimestampTolerance)
-                {
-                    return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_time_changed", relativePath);
-                }
+                return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_missing", relativePath);
             }
 
-            foreach (var directory in SelectShallowDirectories(directories))
+            var info = new FileInfo(absolutePath);
+            if (info.Length != file.SizeBytes)
             {
-                var relativePath = NormalizeRelativePath(directory.RelativePath);
-                var absolutePath = ResolveUnderRoot(game.SourceRoot, relativePath);
-                if (!Directory.Exists(absolutePath))
-                {
-                    return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_directory_missing", relativePath);
-                }
-
-                var directFileCount = Directory.EnumerateFiles(absolutePath, "*", SearchOption.TopDirectoryOnly).LongCount();
-                var directDirectoryCount = Directory.EnumerateDirectories(absolutePath, "*", SearchOption.TopDirectoryOnly).LongCount();
-                if (directFileCount != directory.DirectFileCount || directDirectoryCount != directory.DirectDirectoryCount)
-                {
-                    return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_directory_shape_changed", relativePath);
-                }
+                return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_size_changed", relativePath);
             }
 
-            return new SourceQuickProbeResult(SourceQuickProbeStatus.Unchanged, "source_probe_unchanged");
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            var modifiedUtc = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
+            if ((modifiedUtc - file.ModifiedUtc).Duration() > TimestampTolerance)
+            {
+                return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_file_time_changed", relativePath);
+            }
+
+            return null;
+        });
+        if (sentinelOutcome is not null)
         {
-            return new SourceQuickProbeResult(SourceQuickProbeStatus.Unavailable, "source_probe_unavailable");
+            return sentinelOutcome;
         }
+
+        var shallowDirectories = SelectShallowDirectories(directories);
+        var directoryOutcome = ProbeParallel(shallowDirectories, directory =>
+        {
+            var relativePath = NormalizeRelativePath(directory.RelativePath);
+            var absolutePath = ResolveUnderRoot(game.SourceRoot, relativePath);
+            if (!Directory.Exists(absolutePath))
+            {
+                return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_directory_missing", relativePath);
+            }
+
+            var (directFileCount, directDirectoryCount) = CountDirectEntries(absolutePath);
+            if (directFileCount != directory.DirectFileCount || directDirectoryCount != directory.DirectDirectoryCount)
+            {
+                return new SourceQuickProbeResult(SourceQuickProbeStatus.Changed, "source_directory_shape_changed", relativePath);
+            }
+
+            return null;
+        });
+        if (directoryOutcome is not null)
+        {
+            return directoryOutcome;
+        }
+
+        return new SourceQuickProbeResult(SourceQuickProbeStatus.Unchanged, "source_probe_unchanged");
+    }
+
+    private static SourceQuickProbeResult? ProbeParallel<T>(
+        IReadOnlyList<T> items,
+        Func<T, SourceQuickProbeResult?> check)
+    {
+        if (items.Count == 0) return null;
+        SourceQuickProbeResult? firstOutcome = null;
+        Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = MaxProbeConcurrency }, (item, state) =>
+        {
+            if (Volatile.Read(ref firstOutcome) is not null)
+            {
+                state.Stop();
+                return;
+            }
+
+            SourceQuickProbeResult? outcome;
+            try
+            {
+                outcome = check(item);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                outcome = new SourceQuickProbeResult(SourceQuickProbeStatus.Unavailable, "source_probe_unavailable");
+            }
+
+            if (outcome is not null)
+            {
+                Interlocked.CompareExchange(ref firstOutcome, outcome, null);
+                state.Stop();
+            }
+        });
+        return firstOutcome;
+    }
+
+    public static (long DirectFileCount, long DirectDirectoryCount) CountDirectEntries(string absolutePath)
+    {
+        long directFileCount = 0;
+        long directDirectoryCount = 0;
+        var enumerable = new FileSystemEnumerable<bool>(
+            absolutePath,
+            (ref FileSystemEntry entry) => entry.IsDirectory,
+            new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = 0,
+                IgnoreInaccessible = false
+            });
+        foreach (var isDirectory in enumerable)
+        {
+            if (isDirectory) directDirectoryCount++;
+            else directFileCount++;
+        }
+
+        return (directFileCount, directDirectoryCount);
     }
 
     private static IReadOnlyList<FileEntryRecord> SelectSentinelFiles(IReadOnlyList<FileEntryRecord> files)

@@ -95,6 +95,28 @@ public sealed class LaunchFeedbackTests : IDisposable
         Assert.Equal(expected, feedback.Create(Result(success, code)).Line);
     }
 
+    [Fact]
+    public void Receipt_marks_offline_launch_only_when_offline_flag_is_true()
+    {
+        var offline = new LaunchFeedback
+        {
+            Preparation = "CacheAlreadyReady",
+            OfflineLaunch = true,
+            PreferredMode = VgcLaunchMode.MTool,
+            Plan = Plan(VgcLaunchMode.MTool)
+        };
+        Assert.Equal("纯本地 SSD 缓存命中（未检查源更新） → MTool 启动 → 游戏已退出", offline.Create(Result(true, 0)).Line);
+
+        var normal = new LaunchFeedback
+        {
+            Preparation = "CacheAlreadyReady",
+            OfflineLaunch = false,
+            PreferredMode = VgcLaunchMode.Direct,
+            Plan = Plan(VgcLaunchMode.Direct)
+        };
+        Assert.Equal("SSD 缓存命中 → 直接启动 → 游戏已退出", normal.Create(Result(true, 0)).Line);
+    }
+
     private static LaunchResult Result(bool success, int code) =>
         new() { GameId = "fixture", RequestId = Guid.NewGuid(), Success = success, ExitCode = code };
 

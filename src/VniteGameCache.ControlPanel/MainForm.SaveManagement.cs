@@ -152,7 +152,7 @@ internal sealed partial class MainForm
             game_id = gameId,
             save_path = Path.GetFullPath(savePath),
             requested_utc = DateTimeOffset.UtcNow
-        }, new JsonSerializerOptions { WriteIndented = true });
+        }, IndentedJsonOptions);
         WriteAllTextAtomic(requestPath, payload);
     }
 }

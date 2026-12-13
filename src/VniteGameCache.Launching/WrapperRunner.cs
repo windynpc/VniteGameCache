@@ -128,6 +128,7 @@ public static partial class WrapperRunner
         }
 
         feedback.Preparation = prepareResponse.Message;
+        feedback.OfflineLaunch = prepareResponse.OfflineLaunch == true;
         feedback.TranslationNotice = prepareResponse.TranslationNotice;
         if (!string.IsNullOrWhiteSpace(prepareResponse.LaunchExecutablePath))
         {

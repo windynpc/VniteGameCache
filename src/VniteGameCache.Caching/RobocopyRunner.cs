@@ -13,12 +13,24 @@ public interface IRobocopyRunner
 
 public sealed class RobocopyRunner : IRobocopyRunner
 {
+    public const int DefaultMaxBufferedOutputLines = 2000;
+    private readonly int _maxBufferedOutputLines;
+
+    public RobocopyRunner() : this(DefaultMaxBufferedOutputLines)
+    {
+    }
+
+    internal RobocopyRunner(int maxBufferedOutputLines)
+    {
+        _maxBufferedOutputLines = Math.Max(1, maxBufferedOutputLines);
+    }
+
     public async Task<RobocopyResult> RunAsync(
         RobocopyCommand command,
         CancellationToken cancellationToken,
         Action<RobocopyProgress>? progress = null)
     {
-        var output = new List<string>();
+        var output = new Queue<string>();
         var outputLock = new object();
         var observedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string? currentFile = null;
@@ -41,7 +53,7 @@ public sealed class RobocopyRunner : IRobocopyRunner
             if (eventArgs.Data is null) return;
             lock (outputLock)
             {
-                output.Add(eventArgs.Data);
+                AppendBoundedLine(output, eventArgs.Data, _maxBufferedOutputLines);
                 var file = TryExtractSourceFile(eventArgs.Data, command.SourceRoot);
                 if (file is not null)
                 {
@@ -53,7 +65,7 @@ public sealed class RobocopyRunner : IRobocopyRunner
         process.ErrorDataReceived += (_, eventArgs) =>
         {
             if (eventArgs.Data is null) return;
-            lock (outputLock) output.Add(eventArgs.Data);
+            lock (outputLock) AppendBoundedLine(output, eventArgs.Data, _maxBufferedOutputLines);
         };
 
         process.Start();
@@ -93,6 +105,15 @@ public sealed class RobocopyRunner : IRobocopyRunner
         IReadOnlyList<string> SnapshotOutput()
         {
             lock (outputLock) return output.ToArray();
+        }
+    }
+
+    public static void AppendBoundedLine(Queue<string> buffer, string line, int maxLines)
+    {
+        buffer.Enqueue(line);
+        while (buffer.Count > maxLines)
+        {
+            buffer.Dequeue();
         }
     }
 

@@ -14,19 +14,20 @@ public static class ArchiveCachePreparer
         string ExecutableRelativePath, long? PrepareDurationMs = null);
 
     public static Task<CacheResult> PrepareAsync(GameRecord game, ArchiveSourceRecord source,
-        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default, Guid? requestId = null, bool rebuild = false) =>
+        long minimumFreeSpaceBytes, CancellationToken cancellationToken = default, Guid? requestId = null, bool rebuild = false,
+        LaunchPolicy launchPolicy = LaunchPolicy.FastLaunch) =>
         PrepareWithProgressAsync(game, source, minimumFreeSpaceBytes,
             requestId is { } id ? new ArchiveProgressSnapshot(VgcSettingsStore.ResolveLogRoot(), id) : null,
-            ExtractAsync, cancellationToken, rebuild);
+            ExtractAsync, cancellationToken, rebuild, launchPolicy: launchPolicy);
 
     internal static async Task<CacheResult> PrepareWithProgressAsync(GameRecord game, ArchiveSourceRecord source,
         long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
         Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken, bool rebuild = false,
-        Action<string, string>? move = null)
+        Action<string, string>? move = null, LaunchPolicy launchPolicy = LaunchPolicy.FastLaunch)
     {
         try
         {
-            var result = await PrepareCoreAsync(game, source, minimumFreeSpaceBytes, progress, extract, cancellationToken, rebuild, move ?? Directory.Move);
+            var result = await PrepareCoreAsync(game, source, minimumFreeSpaceBytes, progress, extract, cancellationToken, rebuild, move ?? Directory.Move, launchPolicy);
             if (result.Status != CacheResultStatus.CacheAlreadyReady)
             {
                 progress?.Report(result.Status switch
@@ -52,7 +53,8 @@ public static class ArchiveCachePreparer
 
     private static async Task<CacheResult> PrepareCoreAsync(GameRecord game, ArchiveSourceRecord source,
         long minimumFreeSpaceBytes, ArchiveProgressSnapshot? progress,
-        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken, bool rebuild, Action<string, string> move)
+        Func<ProcessStartInfo, Action<int?>, CancellationToken, Task> extract, CancellationToken cancellationToken, bool rebuild, Action<string, string> move,
+        LaunchPolicy launchPolicy = LaunchPolicy.FastLaunch)
     {
         var prepareWatch = Stopwatch.StartNew();
         var cacheRoot = Path.GetFullPath(game.CacheRoot);
@@ -93,11 +95,29 @@ public static class ArchiveCachePreparer
             {
                 var marker = JsonSerializer.Deserialize<ReadyMarker>(await File.ReadAllTextAsync(markerPath, cancellationToken));
                 if (marker is not null && string.Equals(marker.ArchivePath, archivePath, StringComparison.OrdinalIgnoreCase) &&
-                    marker.ExecutableRelativePath == source.ExecutableRelativePath &&
-                    (!File.Exists(archivePath) || MatchesSource(archivePath, marker)))
+                    marker.ExecutableRelativePath == source.ExecutableRelativePath)
                 {
-                    return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null,
-                        null, null, executable, Path.GetDirectoryName(executable));
+                    if (launchPolicy == LaunchPolicy.OfflineLaunch &&
+                        game.CacheStatus == CacheStatus.Ready &&
+                        game.SourceRevision == game.CacheRevision)
+                    {
+                        return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null,
+                            null, null, executable, Path.GetDirectoryName(executable)) { OfflineLaunch = true };
+                    }
+
+                    if (launchPolicy == LaunchPolicy.StrictLaunch && !File.Exists(archivePath))
+                    {
+                        return Failure(game.GameId, "archive_unavailable", "Archive source is unavailable.");
+                    }
+
+                    var sourceMatches = launchPolicy == LaunchPolicy.StrictLaunch
+                        ? MatchesSource(archivePath, marker)
+                        : !File.Exists(archivePath) || MatchesSource(archivePath, marker);
+                    if (sourceMatches)
+                    {
+                        return new CacheResult(CacheResultStatus.CacheAlreadyReady, game.GameId, false, null, null,
+                            null, null, executable, Path.GetDirectoryName(executable));
+                    }
                 }
             }
             catch (JsonException) { }

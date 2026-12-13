@@ -23,7 +23,8 @@ public sealed record CacheRequest(
     bool ForceRefresh = false,
     VerificationPolicy VerificationPolicy = VerificationPolicy.Fast,
     bool LaunchAfterCache = false,
-    bool RestoreQuarantine = true);
+    bool RestoreQuarantine = true,
+    IReadOnlyList<FileEntryRecord>? PreloadedFiles = null);
 
 public sealed record CopyPlan(
     string GameId,
@@ -51,6 +52,9 @@ public sealed record CacheResult(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TranslationNotice { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OfflineLaunch { get; init; }
 }
 
 public sealed record CacheProgress(

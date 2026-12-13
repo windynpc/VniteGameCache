@@ -25,7 +25,7 @@ public sealed class CacheService(
                 return Failure(CacheResultStatus.GameNotFound, request.GameId, "game_not_found", $"Game not found: {request.GameId}", null, false, null);
             }
 
-            var files = store.GetFiles(game.GameId);
+            var files = request.PreloadedFiles ?? store.GetFiles(game.GameId);
             store.CreateTask(new TaskRecord
             {
                 TaskId = taskId,

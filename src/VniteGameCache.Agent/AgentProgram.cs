@@ -100,6 +100,11 @@ public static partial class AgentProgram
             return await GameDeleteCliAsync(args);
         }
 
+        if (args.Length > 0 && args[0].Equals("game-set-launch-policy", StringComparison.OrdinalIgnoreCase))
+        {
+            return await GameSetLaunchPolicyCliAsync(args);
+        }
+
         if (args.Length > 0 && args[0].Equals("mtool-validate", StringComparison.OrdinalIgnoreCase))
         {
             return await MToolValidateCliAsync(args);
@@ -271,19 +276,36 @@ public static partial class AgentProgram
             var game = factory is null ? null : new GameRepository(factory).GetById(request.GameId);
             if (game is not null)
             {
+                var settings = VgcSettingsStore.LoadRequired();
+                var effectivePolicy = ResolveEffectiveLaunchPolicy(game, settings);
                 var archiveSource = new ArchiveSourceRepository(factory!).GetByGameId(game.GameId);
-                var indexError = archiveSource is null ? EnsureFreshIndexForPrepareLaunch(factory!, game, cancellation.Token) : null;
-                if (indexError is not null)
+                PrepareIndexOutcome? indexOutcome = null;
+                if (archiveSource is null)
                 {
-                    taskRepository?.UpdateState(taskId, TaskState.Failed, indexError.Value.Code, indexError.Value.Message);
-                    await WriteErrorAsync(request.RequestId, request.GameId, indexError.Value.Code, indexError.Value.Message);
-                    return 21;
+                    indexOutcome = EnsureFreshIndexForPrepareLaunch(factory!, game, effectivePolicy, game.VerificationPolicy, cancellation.Token);
+                    if (indexOutcome.Error is not null)
+                    {
+                        taskRepository?.UpdateState(taskId, TaskState.Failed, indexOutcome.Error.Value.Code, indexOutcome.Error.Value.Message);
+                        await WriteErrorAsync(request.RequestId, request.GameId, indexOutcome.Error.Value.Code, indexOutcome.Error.Value.Message);
+                        return 21;
+                    }
                 }
 
                 var cacheResult = archiveSource is null
                     ? await CreateCacheService(factory!, ReadMinimumFreeSpace()).PrepareCacheAsync(
-                        new CacheRequest(request.RequestId, request.GameId, VerificationPolicy: game.VerificationPolicy), cancellation.Token)
-                    : await ArchiveCachePreparer.PrepareAsync(game, archiveSource, ReadMinimumFreeSpace(), cancellation.Token, request.RequestId);
+                        new CacheRequest(
+                            request.RequestId,
+                            request.GameId,
+                            VerificationPolicy: indexOutcome!.EffectiveVerification,
+                            PreloadedFiles: indexOutcome.PreloadedFiles),
+                        cancellation.Token)
+                    : await ArchiveCachePreparer.PrepareAsync(
+                        game,
+                        archiveSource,
+                        ReadMinimumFreeSpace(),
+                        cancellation.Token,
+                        request.RequestId,
+                        launchPolicy: effectivePolicy);
                 if (cacheResult.Status is not (CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady))
                 {
                     var errorCode = cacheResult.ErrorCode ?? cacheResult.Status.ToString();
@@ -308,11 +330,14 @@ public static partial class AgentProgram
                     pendingManualSaveBackup: null,
                     updatedUtc: now);
 
+                var isOfflineLaunch = (indexOutcome?.OfflineLaunch == true || cacheResult.OfflineLaunch) &&
+                    cacheResult.Status == CacheResultStatus.CacheAlreadyReady;
                 var cachedResponse = new PrepareLaunchResponse
                 {
                     RequestId = request.RequestId,
                     GameId = request.GameId,
                     Ready = true,
+                    OfflineLaunch = isOfflineLaunch ? true : null,
                     Message = cacheResult.Status.ToString(),
                     TranslationNotice = cacheResult.TranslationNotice,
                     LaunchExecutablePath = cacheResult.LaunchExecutablePath,

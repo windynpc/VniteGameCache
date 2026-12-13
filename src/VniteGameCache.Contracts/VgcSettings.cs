@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace VniteGameCache.Contracts;
@@ -37,6 +38,9 @@ public sealed record VgcSettings
 
     [JsonPropertyName("default_launch_mode")]
     public string? DefaultLaunchMode { get; init; }
+
+    [JsonPropertyName("default_launch_policy")]
+    public string? DefaultLaunchPolicy { get; init; }
 
     [JsonPropertyName("mtool_executable_path")]
     public string? MToolExecutablePath { get; init; }
@@ -189,6 +193,81 @@ public static class VgcSettingsStore
             nameof(VgcLaunchMode.MTool) => VgcLaunchMode.MTool,
             _ => VgcLaunchMode.Direct
         };
+    }
+
+    public static bool TryNormalizeLaunchPolicy(string? value, out string? normalized)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            normalized = null;
+            return true;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Equals("FastLaunch", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = "FastLaunch";
+            return true;
+        }
+        if (trimmed.Equals("OfflineLaunch", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = "OfflineLaunch";
+            return true;
+        }
+        if (trimmed.Equals("StrictLaunch", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = "StrictLaunch";
+            return true;
+        }
+
+        normalized = null;
+        return false;
+    }
+
+    public static string? NormalizeLaunchPolicy(string? value)
+    {
+        if (!TryNormalizeLaunchPolicy(value, out var normalized))
+        {
+            throw new ArgumentException($"Unsupported launch policy: {value}", nameof(value));
+        }
+
+        return normalized;
+    }
+
+    public static void UpdateDefaultLaunchPolicy(string? policy)
+    {
+        var normalized = NormalizeLaunchPolicy(policy);
+        var path = ResolveSettingsPath();
+        JsonObject root;
+        if (File.Exists(path))
+        {
+            var node = JsonNode.Parse(File.ReadAllText(path));
+            root = node as JsonObject ?? throw new VgcSettingsException("settings_unhealthy", $"Settings root is not a JSON object: {path}");
+        }
+        else
+        {
+            root = new JsonObject
+            {
+                ["schema_version"] = 1
+            };
+        }
+
+        if (root["schema_version"] is null)
+        {
+            root["schema_version"] = 1;
+        }
+
+        if (normalized is null)
+        {
+            root.Remove("default_launch_policy");
+        }
+        else
+        {
+            root["default_launch_policy"] = normalized;
+        }
+
+        root["updated_utc"] = DateTimeOffset.UtcNow.ToString("O");
+        AtomicFile.WriteAllText(path, root.ToJsonString(JsonOptions));
     }
 
     private static string ResolveSettingsPath()

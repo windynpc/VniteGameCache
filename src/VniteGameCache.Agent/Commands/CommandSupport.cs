@@ -69,11 +69,18 @@ public static partial class AgentProgram
             int.TryParse(ReadOption(args, "--scan-depth"), out var scanDepth) ? scanDepth : 3);
     }
 
-    private static async Task WriteJsonAsync<T>(T result)
+    private static readonly JsonSerializerOptions SnakeCaseEnumJsonOptions = CreateSnakeCaseEnumJsonOptions();
+
+    private static JsonSerializerOptions CreateSnakeCaseEnumJsonOptions()
     {
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, options));
+        return options;
+    }
+
+    private static async Task WriteJsonAsync<T>(T result)
+    {
+        await Console.Out.WriteLineAsync(JsonSerializer.Serialize(result, SnakeCaseEnumJsonOptions));
     }
 
     private static CacheService CreateCacheService(SqliteConnectionFactory factory, long minimumFreeSpaceBytes)

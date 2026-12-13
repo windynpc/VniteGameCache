@@ -145,6 +145,47 @@ public static partial class AgentProgram
         return 0;
     }
 
+    private static async Task<int> GameSetLaunchPolicyCliAsync(string[] args)
+    {
+        var gameId = ReadOption(args, "--game-id");
+        var policyText = ReadOption(args, "--policy");
+        if (string.IsNullOrWhiteSpace(gameId))
+        {
+            await Console.Error.WriteLineAsync("Missing --game-id.");
+            return 10;
+        }
+        if (string.IsNullOrWhiteSpace(policyText) || !Enum.TryParse<LaunchPolicy>(policyText.Trim(), ignoreCase: true, out var policy))
+        {
+            await Console.Error.WriteLineAsync($"Invalid --policy: {policyText}");
+            return 10;
+        }
+
+        var factory = OpenFactory(args);
+        var repository = new GameRepository(factory);
+        var record = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
+        if (record is null)
+        {
+            await Console.Error.WriteLineAsync($"Game not found: {gameId}");
+            return 10;
+        }
+
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(record.GameId);
+        if (lease is null || record.CacheStatus == CacheStatus.Running)
+        {
+            await Console.Error.WriteLineAsync("Game is currently running or locked.");
+            return 20;
+        }
+
+        repository.UpdateLaunchPolicy(record.GameId, policy, DateTimeOffset.UtcNow);
+        await WriteJsonAsync(new
+        {
+            success = true,
+            game_id = record.GameId,
+            launch_policy = policy.ToString()
+        });
+        return 0;
+    }
+
     private static GameLaunchModeOverride ParseLaunchModeOverride(string? value, GameLaunchModeOverride fallback)
     {
         if (string.IsNullOrWhiteSpace(value)) return fallback;

@@ -62,6 +62,7 @@ public sealed record PrepareLaunchResponse
     public required string GameId { get; init; }
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
     public required bool Ready { get; init; }
+    public bool? OfflineLaunch { get; init; }
     public string? TranslationNotice { get; init; }
     public string? Message { get; init; }
     public string? LaunchExecutablePath { get; init; }

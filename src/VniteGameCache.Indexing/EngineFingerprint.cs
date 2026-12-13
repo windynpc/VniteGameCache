@@ -74,11 +74,18 @@ public static class EngineFingerprint
     public static EngineFingerprintResult FromIndex(SqliteConnectionFactory factory, string gameId) =>
         Detect(new FileEntryRepository(factory).ListByGame(gameId).Select(file => file.RelativePath));
 
-    public static async Task<EngineFingerprintResult> FromManifestAsync(Stream stream)
+    private static readonly JsonSerializerOptions ManifestJsonOptions = CreateManifestJsonOptions();
+
+    private static JsonSerializerOptions CreateManifestJsonOptions()
     {
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-        var manifest = await JsonSerializer.DeserializeAsync<GameManifest>(stream, options);
+        return options;
+    }
+
+    public static async Task<EngineFingerprintResult> FromManifestAsync(Stream stream)
+    {
+        var manifest = await JsonSerializer.DeserializeAsync<GameManifest>(stream, ManifestJsonOptions);
         if (manifest?.Files is null) throw new JsonException("Manifest is missing its file list.");
         return Detect(manifest.Files.Select(file => file.RelativePath));
     }
