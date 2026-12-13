@@ -7,20 +7,28 @@ public static partial class AgentProgram
 {
     private static int PlayniteCommand(string[] args)
     {
-        var factory = OpenFactory(args);
+        var action = args[1];
+        var isReadOnly = action is "lookup" or "status" or "stop";
+        var databasePath = ResolveDatabasePath(args);
+        if (isReadOnly && !File.Exists(databasePath))
+        {
+            return 3;
+        }
+
+        var factory = isReadOnly ? OpenReadOnlyFactory(databasePath) : OpenFactory(args);
         var repository = new GameRepository(factory);
         string Key(string option) => Guid.Parse(RequireOption(args, option)).ToString("D");
         var instance = Key("--instance");
         var external = Key("--external");
         var game = repository.FindBinding("playnite", instance, external);
-        switch (args[1])
+        switch (action)
         {
             case "bind":
             case "unbind":
                 using (var connection = factory.OpenConnection())
                 using (var command = connection.CreateCommand())
                 {
-                    command.CommandText = args[1] == "bind"
+                    command.CommandText = action == "bind"
                         ? """
                           INSERT INTO game_frontend_bindings (frontend, frontend_instance, external_game_id, game_id)
                           VALUES ('playnite', $instance, $external, $game)
@@ -33,7 +41,7 @@ public static partial class AgentProgram
                           """;
                     command.Parameters.AddWithValue("$instance", instance);
                     command.Parameters.AddWithValue("$external", external);
-                    if (args[1] == "bind") command.Parameters.AddWithValue("$game", Key("--internal"));
+                    if (action == "bind") command.Parameters.AddWithValue("$game", Key("--internal"));
                     command.ExecuteNonQuery();
                 }
                 return 0;
@@ -44,14 +52,7 @@ public static partial class AgentProgram
                     "MTool" => GameLaunchModeOverride.MTool,
                     _ => throw new ArgumentException("Invalid launch mode")
                 };
-                using (var connection = factory.OpenConnection())
-                using (var command = connection.CreateCommand())
-                {
-                    command.CommandText = "UPDATE games SET launch_mode_override=$mode WHERE game_id=$id";
-                    command.Parameters.AddWithValue("$mode", mode.ToString());
-                    command.Parameters.AddWithValue("$id", game.GameId);
-                    command.ExecuteNonQuery();
-                }
+                repository.UpdateLaunchModeOverride(game.GameId, mode, DateTimeOffset.UtcNow);
                 return 0;
             case "lookup":
                 Console.WriteLine(game?.GameId);
@@ -60,14 +61,14 @@ public static partial class AgentProgram
             case "stop":
                 var session = new GameSessions(factory).GetSessionStatus(Key("--internal"));
                 if (session is null) return 3;
-                if (args[1] == "status")
+                if (action == "status")
                 {
                     if (session.WrapperPid.ToString() != RequireOption(args, "--pid")) return 3;
                     Console.WriteLine(session.SessionId);
                     return 0;
                 }
                 if (session.SessionId != Key("--session")) return 3;
-                return args[1] == "status" || new GameSessions(factory).StopSession(session) ? 0 : 3;
+                return new GameSessions(factory).StopSession(session) ? 0 : 3;
             default:
                 return 3;
         }

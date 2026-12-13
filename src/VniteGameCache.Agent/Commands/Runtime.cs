@@ -45,12 +45,7 @@ public static partial class AgentProgram
 
 
         var now = DateTimeOffset.UtcNow;
-        repository.Update(game with
-        {
-            CacheStatus = status,
-            LastPlayedUtc = status == CacheStatus.Running ? now : game.LastPlayedUtc,
-            UpdatedUtc = now
-        });
+        repository.UpdateRuntimeState(game.GameId, status, status == CacheStatus.Running ? now : null, now);
         await WriteJsonAsync(new
         {
             status = "updated",
@@ -64,16 +59,23 @@ public static partial class AgentProgram
     private static async Task<int> RuntimeRecoveryCliAsync(string[] args)
     {
         var gameId = ReadOption(args, "--game-id");
-        var databasePath = ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath();
-        var sessions = new WrapperRuntimeRepository(new SqliteConnectionFactory(new DatabaseOptions(databasePath)));
+        var databasePath = ResolveDatabasePath(args);
         if (args[0] == "runtime-sessions")
         {
-            await WriteJsonAsync(sessions.ListRunning(gameId).Select(session => new
+            if (!File.Exists(databasePath))
+            {
+                await WriteJsonAsync(Array.Empty<object>());
+                return 0;
+            }
+            var readOnlySessions = new WrapperRuntimeRepository(OpenReadOnlyFactory(databasePath));
+            await WriteJsonAsync(readOnlySessions.ListRunning(gameId).Select(session => new
             {
                 game_id = session.GameId, session_id = session.SessionId
             }));
             return 0;
         }
+
+        var sessions = new WrapperRuntimeRepository(new SqliteConnectionFactory(new DatabaseOptions(databasePath)));
 
         gameId = RequireOption(args, "--game-id");
         var sessionId = RequireOption(args, "--session-id");

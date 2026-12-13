@@ -108,15 +108,16 @@ public sealed partial class CacheManagementService
                     });
                 }
 
-                gameRepository.Update(game with
-                {
-                    CacheStatus = CacheStatus.NotCached,
-                    CacheRevision = 0,
-                    CacheSizeBytes = 0,
-                    ContainsPossibleSaveData = protectedStats.TotalBytes > 0,
-                    PendingManualSaveBackup = protectedStats.TotalBytes > 0,
-                    UpdatedUtc = DateTimeOffset.UtcNow
-                });
+                gameRepository.UpdateCacheState(
+                    game.GameId,
+                    CacheStatus.NotCached,
+                    cacheRevision: 0,
+                    cacheSizeBytes: 0,
+                    lastCacheRefreshUtc: null,
+                    lastPlayedUtc: null,
+                    containsPossibleSaveData: protectedStats.TotalBytes > 0,
+                    pendingManualSaveBackup: protectedStats.TotalBytes > 0,
+                    updatedUtc: DateTimeOffset.UtcNow);
 
                 var deletedBytes = Math.Max(0, cacheStats.TotalBytes - protectedStats.TotalBytes);
                 permanentlyDeletedBytes += deletedBytes;

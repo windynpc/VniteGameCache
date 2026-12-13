@@ -79,6 +79,141 @@ public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepos
         if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {game.GameId}");
     }
 
+    public void UpdateCacheStatus(string gameId, CacheStatus status, DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE games SET cache_status = $cache_status, updated_utc = $updated_utc WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$cache_status", DbConvert.Enum(status));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
+    public void UpdateRuntimeState(string gameId, CacheStatus status, DateTimeOffset? lastPlayedUtc, DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = lastPlayedUtc.HasValue
+            ? "UPDATE games SET cache_status = $cache_status, last_played_utc = $last_played_utc, updated_utc = $updated_utc WHERE game_id = $game_id;"
+            : "UPDATE games SET cache_status = $cache_status, updated_utc = $updated_utc WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$cache_status", DbConvert.Enum(status));
+        if (lastPlayedUtc.HasValue)
+        {
+            command.Parameters.AddWithValue("$last_played_utc", DbConvert.Utc(lastPlayedUtc.Value));
+        }
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
+    public void UpdateCacheState(
+        string gameId,
+        CacheStatus cacheStatus,
+        long? cacheRevision,
+        long? cacheSizeBytes,
+        DateTimeOffset? lastCacheRefreshUtc,
+        DateTimeOffset? lastPlayedUtc,
+        bool? containsPossibleSaveData,
+        bool? pendingManualSaveBackup,
+        DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        var sets = new List<string> { "cache_status = $cache_status", "updated_utc = $updated_utc" };
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$cache_status", DbConvert.Enum(cacheStatus));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (cacheRevision.HasValue)
+        {
+            sets.Add("cache_revision = $cache_revision");
+            command.Parameters.AddWithValue("$cache_revision", cacheRevision.Value);
+        }
+        if (cacheSizeBytes.HasValue)
+        {
+            sets.Add("cache_size_bytes = $cache_size_bytes");
+            command.Parameters.AddWithValue("$cache_size_bytes", cacheSizeBytes.Value);
+        }
+        if (lastCacheRefreshUtc.HasValue)
+        {
+            sets.Add("last_cache_refresh_utc = $last_cache_refresh_utc");
+            command.Parameters.AddWithValue("$last_cache_refresh_utc", DbConvert.Utc(lastCacheRefreshUtc.Value));
+        }
+        if (lastPlayedUtc.HasValue)
+        {
+            sets.Add("last_played_utc = $last_played_utc");
+            command.Parameters.AddWithValue("$last_played_utc", DbConvert.Utc(lastPlayedUtc.Value));
+        }
+        if (containsPossibleSaveData.HasValue)
+        {
+            sets.Add("contains_possible_save_data = $contains_possible_save_data");
+            command.Parameters.AddWithValue("$contains_possible_save_data", containsPossibleSaveData.Value ? 1 : 0);
+        }
+        if (pendingManualSaveBackup.HasValue)
+        {
+            sets.Add("pending_manual_save_backup = $pending_manual_save_backup");
+            command.Parameters.AddWithValue("$pending_manual_save_backup", pendingManualSaveBackup.Value ? 1 : 0);
+        }
+        command.CommandText = $"UPDATE games SET {string.Join(", ", sets)} WHERE game_id = $game_id;";
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
+    public void UpdateManagementIntent(string gameId, ManagementIntent intent, DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE games SET management_intent = $management_intent, updated_utc = $updated_utc WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$management_intent", DbConvert.Enum(intent));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
+    public void UpdateLaunchModeOverride(string gameId, GameLaunchModeOverride mode, DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE games SET launch_mode_override = $launch_mode_override, updated_utc = $updated_utc WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$launch_mode_override", DbConvert.Enum(mode));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
+    public void UpdateLaunchTarget(
+        string gameId,
+        string sourceRoot,
+        string workingDirectory,
+        string executablePath,
+        string executableRelativePath,
+        string workingDirectoryRelativePath,
+        CacheStatus cacheStatus,
+        DateTimeOffset updatedUtc)
+    {
+        using var connection = factory.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE games SET
+            source_root = $source_root,
+            working_directory = $working_directory,
+            executable_path = $executable_path,
+            executable_relative_path = $executable_relative_path,
+            working_directory_relative_path = $working_directory_relative_path,
+            cache_status = $cache_status,
+            updated_utc = $updated_utc
+            WHERE game_id = $game_id;
+            """;
+        command.Parameters.AddWithValue("$game_id", gameId);
+        command.Parameters.AddWithValue("$source_root", sourceRoot);
+        command.Parameters.AddWithValue("$working_directory", workingDirectory);
+        command.Parameters.AddWithValue("$executable_path", executablePath);
+        command.Parameters.AddWithValue("$executable_relative_path", executableRelativePath);
+        command.Parameters.AddWithValue("$working_directory_relative_path", workingDirectoryRelativePath);
+        command.Parameters.AddWithValue("$cache_status", DbConvert.Enum(cacheStatus));
+        command.Parameters.AddWithValue("$updated_utc", DbConvert.Utc(updatedUtc));
+        if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
+    }
+
     public void Upsert(GameRecord game)
     {
         using var connection = factory.OpenConnection();

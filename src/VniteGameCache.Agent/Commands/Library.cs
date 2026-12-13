@@ -10,8 +10,9 @@ public static partial class AgentProgram
     private static async Task<int> LibraryDryRunCliAsync(string[] args)
     {
         var config = ReadLibraryConfig(args);
-        var factory = OpenFactory(args);
-        var result = new LibraryDiscoveryService(new GameRepository(factory)).Discover(config);
+        var databasePath = ResolveDatabasePath(args);
+        GameRepository? games = File.Exists(databasePath) ? new GameRepository(OpenReadOnlyFactory(databasePath)) : null;
+        var result = new LibraryDiscoveryService(games).Discover(config);
         await WriteJsonAsync(result);
         return 0;
     }

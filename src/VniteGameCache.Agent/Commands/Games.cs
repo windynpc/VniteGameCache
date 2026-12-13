@@ -71,19 +71,21 @@ public static partial class AgentProgram
 
     private static async Task<int> GameListCliAsync(string[] args)
     {
-        var factory = OpenFactory(args);
-        var records = new GameRepository(factory)
-            .List()
-            .Select(game => new
-            {
-                game_id = game.GameId,
-                vnite_game_id = game.VniteGameId,
-                display_name = game.DisplayName,
-                source_root = game.SourceRoot,
-                cache_root = game.CacheRoot,
-                executable_path = game.ExecutablePath
-            })
-            .ToList();
+        var databasePath = ResolveDatabasePath(args);
+        var records = File.Exists(databasePath)
+            ? new GameRepository(OpenReadOnlyFactory(databasePath))
+                .List()
+                .Select(game => new
+                {
+                    game_id = game.GameId,
+                    vnite_game_id = game.VniteGameId,
+                    display_name = game.DisplayName,
+                    source_root = game.SourceRoot,
+                    cache_root = game.CacheRoot,
+                    executable_path = game.ExecutablePath
+                })
+                .ToList()
+            : [];
         await WriteJsonAsync(new
         {
             success = true,

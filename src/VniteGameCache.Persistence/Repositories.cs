@@ -7,6 +7,29 @@ public interface IGameRepository
     GameRecord? GetByVniteGameId(string vniteGameId);
     IReadOnlyList<GameRecord> List();
     void Update(GameRecord game);
+    void UpdateCacheStatus(string gameId, CacheStatus status, DateTimeOffset updatedUtc);
+    void UpdateRuntimeState(string gameId, CacheStatus status, DateTimeOffset? lastPlayedUtc, DateTimeOffset updatedUtc);
+    void UpdateCacheState(
+        string gameId,
+        CacheStatus cacheStatus,
+        long? cacheRevision,
+        long? cacheSizeBytes,
+        DateTimeOffset? lastCacheRefreshUtc,
+        DateTimeOffset? lastPlayedUtc,
+        bool? containsPossibleSaveData,
+        bool? pendingManualSaveBackup,
+        DateTimeOffset updatedUtc);
+    void UpdateManagementIntent(string gameId, ManagementIntent intent, DateTimeOffset updatedUtc);
+    void UpdateLaunchModeOverride(string gameId, GameLaunchModeOverride mode, DateTimeOffset updatedUtc);
+    void UpdateLaunchTarget(
+        string gameId,
+        string sourceRoot,
+        string workingDirectory,
+        string executablePath,
+        string executableRelativePath,
+        string workingDirectoryRelativePath,
+        CacheStatus cacheStatus,
+        DateTimeOffset updatedUtc);
     void Upsert(GameRecord game);
     void Delete(string gameId);
 }

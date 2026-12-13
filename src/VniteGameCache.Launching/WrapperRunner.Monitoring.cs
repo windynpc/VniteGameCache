@@ -31,11 +31,11 @@ public static partial class WrapperRunner
     {
         try
         {
-            var options = string.IsNullOrWhiteSpace(databasePath)
-                ? new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())
-                : new DatabaseOptions(databasePath);
-            var factory = new SqliteConnectionFactory(options);
-            new MigrationRunner(factory).Initialize();
+            var resolvedPath = string.IsNullOrWhiteSpace(databasePath)
+                ? VgcSettingsStore.ResolveDatabasePath()
+                : databasePath;
+            if (!File.Exists(resolvedPath)) return null;
+            var factory = new SqliteConnectionFactory(new DatabaseOptions(resolvedPath, BusyTimeoutMilliseconds: 1500, ReadOnly: true));
             var repository = new GameRepository(factory);
             var game = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
             return string.IsNullOrWhiteSpace(game?.CacheRoot) ? null : Path.GetFullPath(game.CacheRoot);

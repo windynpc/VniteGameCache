@@ -284,13 +284,16 @@ public static partial class AgentProgram
                 var gameRepository = new GameRepository(factory!);
                 var latestGame = gameRepository.GetById(game.GameId) ?? game;
                 var now = DateTimeOffset.UtcNow;
-                gameRepository.Update(latestGame with {
-                    CacheStatus = archiveSource is null ? latestGame.CacheStatus : CacheStatus.Ready,
-                    CacheSizeBytes = archiveSource is null ? latestGame.CacheSizeBytes : archiveSource.ExpandedBytes,
-                    LastCacheRefreshUtc = archiveSource is not null && cacheResult.Status == CacheResultStatus.Success
-                        ? now : latestGame.LastCacheRefreshUtc,
-                    LastPlayedUtc = now, UpdatedUtc = now
-                });
+                gameRepository.UpdateCacheState(
+                    latestGame.GameId,
+                    archiveSource is null ? latestGame.CacheStatus : CacheStatus.Ready,
+                    cacheRevision: null,
+                    cacheSizeBytes: archiveSource is null ? null : archiveSource.ExpandedBytes,
+                    lastCacheRefreshUtc: archiveSource is not null && cacheResult.Status == CacheResultStatus.Success ? now : null,
+                    lastPlayedUtc: now,
+                    containsPossibleSaveData: null,
+                    pendingManualSaveBackup: null,
+                    updatedUtc: now);
 
                 var cachedResponse = new PrepareLaunchResponse
                 {

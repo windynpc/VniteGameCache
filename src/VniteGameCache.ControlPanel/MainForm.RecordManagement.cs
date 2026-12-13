@@ -138,7 +138,10 @@ internal sealed partial class MainForm
                repository.GetByVniteGameId(row.VniteId) is not null ||
                repository.GetByVniteGameId(row.GameId) is not null;
     }
-    private void UpdateManagedGame(string gameId, Func<GameRecord, GameRecord> update, string successMessage)
+    private void UpdateManagedGame(string gameId, Func<GameRecord, GameRecord> update, string successMessage) =>
+        UpdateManagedGamePartial(gameId, (repository, game) => repository.Update(update(game)), successMessage);
+
+    private void UpdateManagedGamePartial(string gameId, Action<GameRepository, GameRecord> apply, string successMessage)
     {
         if (string.IsNullOrWhiteSpace(gameId))
         {
@@ -157,7 +160,7 @@ internal sealed partial class MainForm
                 MessageBox.Show(this, "数据库里找不到这个游戏记录，请先一键修复接管。", "VGC 控制台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            repository.Update(update(game));
+            apply(repository, game);
             MessageBox.Show(this, successMessage, "VGC 控制台", MessageBoxButtons.OK, MessageBoxIcon.Information);
             LoadStatus();
         }

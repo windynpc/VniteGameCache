@@ -104,7 +104,7 @@ public sealed partial class CacheManagementService
             game.CacheStatus is CacheStatus.PendingSaveSync or CacheStatus.Conflict ||
             new ConflictRepository(factory).GetUnresolvedByGame(game.GameId).Count > 0)
             return "save_protection_pending";
-        if (game.CacheStatus != CacheStatus.Ready || IsGameActuallyRunning(game, repository)) return "cache_in_use";
+        if (game.CacheStatus != CacheStatus.Ready || IsGameActuallyRunning(game, repository, allowStateRepair: false)) return "cache_in_use";
         if (HasActiveTask(game.GameId)) return "active_task";
         if (!Directory.Exists(game.SourceRoot)) return "source_unavailable";
         if (!Directory.Exists(game.CacheRoot)) return "cache_missing";
@@ -180,7 +180,7 @@ public sealed partial class CacheManagementService
             .Any(task => task.State is TaskState.Checking or TaskState.Copying or TaskState.Verifying or TaskState.Cleaning
                 or TaskState.Launching or TaskState.Running or TaskState.SyncingSaves);
 
-    private static bool IsGameActuallyRunning(GameRecord game, GameRepository repository)
+    private static bool IsGameActuallyRunning(GameRecord game, GameRepository repository, bool allowStateRepair = false)
     {
         if (RuntimeGameLock.IsHeld(game.GameId))
         {
@@ -192,12 +192,11 @@ public sealed partial class CacheManagementService
             return false;
         }
 
-        var repairedStatus = Directory.Exists(game.CacheRoot) ? CacheStatus.Ready : CacheStatus.NotCached;
-        repository.Update(game with
+        if (allowStateRepair)
         {
-            CacheStatus = repairedStatus,
-            UpdatedUtc = DateTimeOffset.UtcNow
-        });
+            var repairedStatus = Directory.Exists(game.CacheRoot) ? CacheStatus.Ready : CacheStatus.NotCached;
+            repository.UpdateCacheStatus(game.GameId, repairedStatus, DateTimeOffset.UtcNow);
+        }
         return false;
     }
 

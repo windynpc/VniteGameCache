@@ -32,7 +32,13 @@ public static partial class AgentProgram
     private static async Task<int> SaveProfileListCliAsync(string[] args)
     {
         var gameId = RequireOption(args, "--game-id");
-        var factory = OpenFactory(args);
+        var databasePath = ResolveDatabasePath(args);
+        if (!File.Exists(databasePath))
+        {
+            await WriteJsonAsync(Array.Empty<SaveProfileRecord>());
+            return 0;
+        }
+        var factory = OpenReadOnlyFactory(databasePath);
         await WriteJsonAsync(new SaveProfileService(factory).List(gameId));
         return 0;
     }
@@ -40,7 +46,7 @@ public static partial class AgentProgram
     private static async Task<int> SaveProfileValidateCliAsync(string[] args)
     {
         var saveProfileId = RequireOption(args, "--profile-id");
-        var factory = OpenFactory(args);
+        var factory = OpenReadOnlyFactory(args);
         await WriteJsonAsync(new SaveProfileService(factory).Validate(saveProfileId));
         return 0;
     }
@@ -57,7 +63,7 @@ public static partial class AgentProgram
     {
         var saveProfileId = RequireOption(args, "--profile-id");
         var outputPath = RequireOption(args, "--output");
-        var factory = OpenFactory(args);
+        var factory = OpenReadOnlyFactory(args);
         await WriteJsonAsync(new SaveProfileService(factory).Export(saveProfileId, outputPath));
         return 0;
     }

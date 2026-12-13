@@ -166,7 +166,7 @@ internal sealed partial class MainForm
             {
                 var game = repository.GetById(row.GameId);
                 if (game is null) continue;
-                repository.Update(game with { ManagementIntent = intent, UpdatedUtc = DateTimeOffset.UtcNow });
+                repository.UpdateManagementIntent(game.GameId, intent, DateTimeOffset.UtcNow);
                 changed++;
             }
 
@@ -388,7 +388,8 @@ internal sealed partial class MainForm
             3 => GameLaunchModeOverride.MTool,
             _ => GameLaunchModeOverride.Inherit
         };
-        UpdateManagedGame(row.GameId, game => game with { LaunchModeOverride = mode, UpdatedUtc = DateTimeOffset.UtcNow }, "已更新启动模式。");
+        UpdateManagedGamePartial(row.GameId, (repository, game) =>
+            repository.UpdateLaunchModeOverride(game.GameId, mode, DateTimeOffset.UtcNow), "已更新启动模式。");
     }
 
     private bool ConfirmBatch(string title, IReadOnlyList<GameRow> rows, string operation)

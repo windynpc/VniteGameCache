@@ -47,21 +47,23 @@ internal sealed partial class MainForm
             return;
         }
 
-        UpdateManagedGame(row.GameId, game =>
+        UpdateManagedGamePartial(row.GameId, (repository, game) =>
         {
             var executablePath = File.Exists(game.ExecutablePath) && IsPathUnder(game.ExecutablePath, dialog.SelectedPath)
                 ? game.ExecutablePath
                 : DetectBestExecutable(dialog.SelectedPath, row.Name);
-            return game with
-            {
-                SourceRoot = dialog.SelectedPath,
-                WorkingDirectory = !string.IsNullOrWhiteSpace(executablePath) ? Path.GetDirectoryName(executablePath) ?? dialog.SelectedPath : dialog.SelectedPath,
-                ExecutablePath = executablePath,
-                ExecutableRelativePath = TryRelative(dialog.SelectedPath, executablePath),
-                WorkingDirectoryRelativePath = TryRelative(dialog.SelectedPath, !string.IsNullOrWhiteSpace(executablePath) ? Path.GetDirectoryName(executablePath) ?? dialog.SelectedPath : dialog.SelectedPath),
-                CacheStatus = CacheStatus.NotCached,
-                UpdatedUtc = DateTimeOffset.UtcNow
-            };
+            var workingDir = !string.IsNullOrWhiteSpace(executablePath)
+                ? Path.GetDirectoryName(executablePath) ?? dialog.SelectedPath
+                : dialog.SelectedPath;
+            repository.UpdateLaunchTarget(
+                game.GameId,
+                dialog.SelectedPath,
+                workingDir,
+                executablePath,
+                TryRelative(dialog.SelectedPath, executablePath),
+                TryRelative(dialog.SelectedPath, workingDir),
+                CacheStatus.NotCached,
+                DateTimeOffset.UtcNow);
         }, "已更新游戏根目录；下次启动会重新缓存。");
     }
 

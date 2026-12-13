@@ -67,8 +67,19 @@ public static partial class AgentProgram
             var rebuilt = await ArchiveCachePreparer.PrepareAsync(game, source, ReadMinimumFreeSpace(args), rebuild: true);
             var success = rebuilt.Status == CacheResultStatus.Success;
             if (success)
-                games.Update(game with { CacheStatus = CacheStatus.Ready, CacheRevision = game.SourceRevision,
-                    CacheSizeBytes = source.ExpandedBytes, LastCacheRefreshUtc = DateTimeOffset.UtcNow });
+            {
+                var now = DateTimeOffset.UtcNow;
+                games.UpdateCacheState(
+                    game.GameId,
+                    CacheStatus.Ready,
+                    cacheRevision: game.SourceRevision,
+                    cacheSizeBytes: source.ExpandedBytes,
+                    lastCacheRefreshUtc: now,
+                    lastPlayedUtc: null,
+                    containsPossibleSaveData: null,
+                    pendingManualSaveBackup: null,
+                    updatedUtc: now);
+            }
             await WriteJsonAsync(new CacheClearResult(success ? "rebuilt" : $"rebuild_failed:{rebuilt.ErrorCode}",
                 gameId, success, false, rebuilt.ErrorMessage is { } reason ? [reason] : [], null)
                 { TranslationNotice = rebuilt.TranslationNotice });

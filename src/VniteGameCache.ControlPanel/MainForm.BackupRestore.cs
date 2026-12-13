@@ -16,7 +16,7 @@ internal sealed partial class MainForm
         Directory.CreateDirectory(backupRoot);
         var timestamp = DateTimeOffset.Now.ToString("yyyyMMddHHmmss");
         var backupPath = Path.Combine(backupRoot, $"vnite-game-cache.{reason}.{timestamp}.db");
-        File.Copy(databasePath, backupPath, overwrite: false);
+        SqliteMaintenance.BackupOnline(databasePath, backupPath, overwrite: false);
         return backupPath;
     }
 
@@ -101,12 +101,31 @@ internal sealed partial class MainForm
         {
             Directory.CreateDirectory(_stateBackupRoot);
             var path = Path.Combine(_stateBackupRoot, $"vgc-state-{DateTimeOffset.Now:yyyyMMddHHmmss}.zip");
-            using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
-            AddFileToArchive(archive, VgcSettingsStore.ResolveDatabasePath(), "data/vnite-game-cache.db");
-            AddFileToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"), "config/settings.json");
-            AddDirectoryToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers"), "launchers");
-            AddDirectoryToArchive(archive, _commandsRoot, "commands");
-            _lastUndoBackupPath = BackupDatabase(VgcSettingsStore.ResolveDatabasePath(), "state-backup");
+            var databasePath = VgcSettingsStore.ResolveDatabasePath();
+            var tempDbSnapshot = Path.Combine(Path.GetTempPath(), $"vgc-state-db-{Guid.NewGuid():N}.db");
+            try
+            {
+                if (File.Exists(databasePath))
+                {
+                    SqliteMaintenance.BackupOnline(databasePath, tempDbSnapshot, overwrite: true);
+                }
+
+                using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
+                {
+                    if (File.Exists(tempDbSnapshot))
+                    {
+                        AddFileToArchive(archive, tempDbSnapshot, "data/vnite-game-cache.db");
+                    }
+                    AddFileToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"), "config/settings.json");
+                    AddDirectoryToArchive(archive, Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers"), "launchers");
+                    AddDirectoryToArchive(archive, _commandsRoot, "commands");
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempDbSnapshot)) File.Delete(tempDbSnapshot);
+            }
+            _lastUndoBackupPath = BackupDatabase(databasePath, "state-backup");
             MessageBox.Show(this, $"已备份 VGC 状态：{path}", "备份状态", MessageBoxButtons.OK, MessageBoxIcon.Information);
             OpenFileLocation(path);
         }
@@ -131,10 +150,23 @@ internal sealed partial class MainForm
 
         try
         {
-            _lastUndoBackupPath = BackupDatabase(VgcSettingsStore.ResolveDatabasePath(), "before-state-restore");
-            using var archive = ZipFile.OpenRead(dialog.FileName);
-            ExtractArchiveFile(archive, "data/vnite-game-cache.db", VgcSettingsStore.ResolveDatabasePath());
-            ExtractArchiveFile(archive, "config/settings.json", Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"));
+            var databasePath = VgcSettingsStore.ResolveDatabasePath();
+            _lastUndoBackupPath = BackupDatabase(databasePath, "before-state-restore");
+            var tempRestoreDb = Path.Combine(Path.GetTempPath(), $"vgc-restore-db-{Guid.NewGuid():N}.db");
+            try
+            {
+                using var archive = ZipFile.OpenRead(dialog.FileName);
+                ExtractArchiveFile(archive, "data/vnite-game-cache.db", tempRestoreDb);
+                if (File.Exists(tempRestoreDb))
+                {
+                    SqliteMaintenance.RestoreAtomic(tempRestoreDb, databasePath);
+                }
+                ExtractArchiveFile(archive, "config/settings.json", Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"));
+            }
+            finally
+            {
+                if (File.Exists(tempRestoreDb)) File.Delete(tempRestoreDb);
+            }
             RecordOperation("restore_state_backup", null, [], $"已恢复 {dialog.FileName}", []);
             MessageBox.Show(this, $"已恢复状态。恢复前数据库备份：{_lastUndoBackupPath}", "恢复状态", MessageBoxButtons.OK, MessageBoxIcon.Information);
             LoadStatus();
@@ -160,7 +192,7 @@ internal sealed partial class MainForm
         {
             var currentPath = VgcSettingsStore.ResolveDatabasePath();
             BackupDatabase(currentPath, "before-undo");
-            File.Copy(_lastUndoBackupPath, currentPath, overwrite: true);
+            SqliteMaintenance.RestoreAtomic(_lastUndoBackupPath, currentPath);
             MessageBox.Show(this, "已撤销到上次操作前的数据库状态。", "撤销", MessageBoxButtons.OK, MessageBoxIcon.Information);
             LoadStatus();
         }

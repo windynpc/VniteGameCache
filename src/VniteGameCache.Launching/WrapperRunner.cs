@@ -59,7 +59,7 @@ public static partial class WrapperRunner
 
     private static SqliteConnectionFactory OpenLaunchHistoryDatabase(string? path) =>
         new(new DatabaseOptions(string.IsNullOrWhiteSpace(path) ? VgcSettingsStore.ResolveDatabasePath() : path,
-            BusyTimeoutMilliseconds: 100));
+            BusyTimeoutMilliseconds: 1500));
 
     private static async Task<WrapperRunResult> RunCoreAsync(
         LaunchRequest request,
@@ -303,9 +303,11 @@ public static partial class WrapperRunner
     {
         try
         {
-            var options = string.IsNullOrWhiteSpace(databasePath)
-                ? new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())
-                : new DatabaseOptions(databasePath);
+            var resolvedPath = string.IsNullOrWhiteSpace(databasePath)
+                ? VgcSettingsStore.ResolveDatabasePath()
+                : databasePath;
+            if (!File.Exists(resolvedPath)) return settings;
+            var options = new DatabaseOptions(resolvedPath, BusyTimeoutMilliseconds: 1500, ReadOnly: true);
             var repository = new GameRepository(new SqliteConnectionFactory(options));
             var game = repository.GetById(gameId) ?? repository.GetByVniteGameId(gameId);
             return game?.LaunchModeOverride switch

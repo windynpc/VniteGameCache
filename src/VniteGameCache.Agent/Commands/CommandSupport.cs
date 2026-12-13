@@ -8,12 +8,18 @@ namespace VniteGameCache.Agent;
 
 public static partial class AgentProgram
 {
+    private static string ResolveDatabasePath(IReadOnlyList<string> args) =>
+        ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath();
+
     private static SqliteConnectionFactory OpenReadOnlyFactory(string databasePath) =>
         new(new DatabaseOptions(databasePath, ReadOnly: true));
 
+    private static SqliteConnectionFactory OpenReadOnlyFactory(IReadOnlyList<string> args) =>
+        OpenReadOnlyFactory(ResolveDatabasePath(args));
+
     private static SqliteConnectionFactory OpenFactory(IReadOnlyList<string> args)
     {
-        var databasePath = ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath();
+        var databasePath = ResolveDatabasePath(args);
         var options = new DatabaseOptions(databasePath);
         var factory = new SqliteConnectionFactory(options);
         new MigrationRunner(factory).Initialize();

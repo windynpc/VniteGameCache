@@ -6,7 +6,7 @@ using VniteGameCache.Persistence;
 
 namespace VniteGameCache.LibraryImport;
 
-public sealed class LibraryDiscoveryService(GameRepository games)
+public sealed class LibraryDiscoveryService(GameRepository? games)
 {
     private static readonly string[] DefaultIgnoredNames =
     [
@@ -18,7 +18,7 @@ public sealed class LibraryDiscoveryService(GameRepository games)
     {
         var scanDepth = Math.Clamp(config.ScanDepth, 1, 3);
         var candidates = new List<LibraryCandidate>();
-        var existing = games.List();
+        var existing = games?.List() ?? [];
         foreach (var libraryRoot in config.LibraryRoots)
         {
             if (!Directory.Exists(libraryRoot)) continue;
@@ -236,6 +236,13 @@ public sealed class LibraryImportService(GameRepository games)
                 CacheSizeBytes = existing?.CacheSizeBytes ?? 0,
                 IsPinned = existing?.IsPinned ?? false,
                 CacheStatus = existing?.CacheStatus ?? CacheStatus.NotCached,
+                ContainsPossibleSaveData = existing?.ContainsPossibleSaveData ?? false,
+                PendingManualSaveBackup = existing?.PendingManualSaveBackup ?? false,
+                LastCacheRefreshUtc = existing?.LastCacheRefreshUtc,
+                ManagementIntent = existing?.ManagementIntent ?? ManagementIntent.Managed,
+                LaunchModeOverride = existing?.LaunchModeOverride ?? GameLaunchModeOverride.Inherit,
+                ExecutableRelativePath = existing?.ExecutableRelativePath ?? candidate.PreferredExecutable.RelativePath,
+                WorkingDirectoryRelativePath = existing?.WorkingDirectoryRelativePath ?? ".",
                 CreatedUtc = existing?.CreatedUtc ?? now,
                 UpdatedUtc = now
             };

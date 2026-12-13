@@ -197,11 +197,17 @@ public static partial class AgentProgram
         if (game is not null && archiveSource is not null &&
             result.Status is CacheResultStatus.Success or CacheResultStatus.CacheAlreadyReady)
         {
-            new GameRepository(factory).Update(game with {
-                CacheStatus = CacheStatus.Ready,
-                CacheSizeBytes = archiveSource.ExpandedBytes,
-                LastCacheRefreshUtc = DateTimeOffset.UtcNow
-            });
+            var now = DateTimeOffset.UtcNow;
+            new GameRepository(factory).UpdateCacheState(
+                game.GameId,
+                CacheStatus.Ready,
+                cacheRevision: null,
+                cacheSizeBytes: archiveSource.ExpandedBytes,
+                lastCacheRefreshUtc: now,
+                lastPlayedUtc: null,
+                containsPossibleSaveData: null,
+                pendingManualSaveBackup: null,
+                updatedUtc: now);
         }
         var resultJsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         resultJsonOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());

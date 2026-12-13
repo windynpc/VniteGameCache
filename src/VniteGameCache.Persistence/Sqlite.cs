@@ -32,6 +32,7 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
                     Pooling = false
                 };
                 var readOnlyConnection = new SqliteConnection(readOnlyBuilder.ToString());
+                readOnlyConnection.DefaultTimeout = ResolveCommandTimeoutSeconds(options.BusyTimeoutMilliseconds);
                 readOnlyConnection.Open();
                 ExecuteScalar(readOnlyConnection, "PRAGMA query_only = ON;");
                 ExecuteScalar(readOnlyConnection, $"PRAGMA busy_timeout = {options.BusyTimeoutMilliseconds};");
@@ -48,9 +49,10 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
             {
                 DataSource = options.DatabasePath,
                 Mode = SqliteOpenMode.ReadWriteCreate,
-                Cache = SqliteCacheMode.Shared
+                Cache = SqliteCacheMode.Private
             };
             var connection = new SqliteConnection(builder.ToString());
+            connection.DefaultTimeout = ResolveCommandTimeoutSeconds(options.BusyTimeoutMilliseconds);
             connection.Open();
             Configure(connection, options.BusyTimeoutMilliseconds);
             return connection;
@@ -73,11 +75,145 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
         ExecuteScalar(connection, $"PRAGMA busy_timeout = {busyTimeoutMilliseconds};");
     }
 
+    private static int ResolveCommandTimeoutSeconds(int busyTimeoutMilliseconds) =>
+        busyTimeoutMilliseconds <= 0 ? 1 : Math.Max(1, (int)Math.Ceiling(busyTimeoutMilliseconds / 1000.0));
+
     private static object? ExecuteScalar(SqliteConnection connection, string sql)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar();
+    }
+}
+
+public static class SqliteMaintenance
+{
+    public static void BackupOnline(string sourceDatabasePath, string destinationPath, bool overwrite = false)
+    {
+        if (!File.Exists(sourceDatabasePath))
+        {
+            throw new FileNotFoundException("Source SQLite database not found.", sourceDatabasePath);
+        }
+
+        var fullDestination = Path.GetFullPath(destinationPath);
+        if (!overwrite && File.Exists(fullDestination))
+        {
+            throw new IOException($"Destination backup file already exists: {fullDestination}");
+        }
+
+        var directory = Path.GetDirectoryName(fullDestination);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var tempPath = $"{fullDestination}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            var sourceBuilder = new SqliteConnectionStringBuilder
+            {
+                DataSource = sourceDatabasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false
+            };
+            var destBuilder = new SqliteConnectionStringBuilder
+            {
+                DataSource = tempPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false
+            };
+
+            using (var source = new SqliteConnection(sourceBuilder.ToString()))
+            using (var destination = new SqliteConnection(destBuilder.ToString()))
+            {
+                source.DefaultTimeout = 10;
+                destination.DefaultTimeout = 10;
+                source.Open();
+                destination.Open();
+                using (var cmd = source.CreateCommand())
+                {
+                    cmd.CommandText = "PRAGMA busy_timeout = 5000;";
+                    cmd.ExecuteScalar();
+                }
+                source.BackupDatabase(destination);
+            }
+
+            File.Move(tempPath, fullDestination, overwrite);
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+            TryDeleteFile(tempPath + "-wal");
+            TryDeleteFile(tempPath + "-shm");
+        }
+    }
+
+    public static void RestoreAtomic(string backupPath, string targetDatabasePath)
+    {
+        if (!File.Exists(backupPath))
+        {
+            throw new FileNotFoundException("Backup SQLite database not found.", backupPath);
+        }
+
+        ValidateIntegrity(backupPath);
+
+        var fullTarget = Path.GetFullPath(targetDatabasePath);
+        var directory = Path.GetDirectoryName(fullTarget);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var tempPath = $"{fullTarget}.{Guid.NewGuid():N}.restore.tmp";
+        try
+        {
+            File.Copy(backupPath, tempPath, overwrite: true);
+            SqliteConnection.ClearAllPools();
+            TryDeleteFile(fullTarget + "-wal");
+            TryDeleteFile(fullTarget + "-shm");
+            File.Move(tempPath, fullTarget, overwrite: true);
+            TryDeleteFile(fullTarget + "-wal");
+            TryDeleteFile(fullTarget + "-shm");
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
+    }
+
+    private static void ValidateIntegrity(string databasePath)
+    {
+        var builder = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false
+        };
+        using var connection = new SqliteConnection(builder.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA integrity_check;";
+        var result = command.ExecuteScalar()?.ToString();
+        if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new PersistenceException("database_corrupt", $"Backup SQLite integrity_check failed: {result ?? "<null>"}");
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }
 

@@ -69,7 +69,7 @@ public sealed partial class CacheManagementService(
         }
 
         if (game.CacheStatus is CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying ||
-            IsGameActuallyRunning(game, new GameRepository(factory)))
+            IsGameActuallyRunning(game, new GameRepository(factory), allowStateRepair: true))
         {
             return new CacheClearResult("cache_in_use", game.GameId, false, false, [], null);
         }
@@ -125,14 +125,16 @@ public sealed partial class CacheManagementService(
             ContainsPossibleSaveData = hasPossibleSaveData
         };
         new QuarantineRepository(factory).Create(entry);
-        new GameRepository(factory).Update(game with
-        {
-            CacheStatus = CacheStatus.NotCached,
-            CacheRevision = 0,
-            CacheSizeBytes = 0,
-            ContainsPossibleSaveData = hasPossibleSaveData,
-            UpdatedUtc = DateTimeOffset.UtcNow
-        });
+        new GameRepository(factory).UpdateCacheState(
+            game.GameId,
+            CacheStatus.NotCached,
+            cacheRevision: 0,
+            cacheSizeBytes: 0,
+            lastCacheRefreshUtc: null,
+            lastPlayedUtc: null,
+            containsPossibleSaveData: hasPossibleSaveData,
+            pendingManualSaveBackup: null,
+            updatedUtc: DateTimeOffset.UtcNow);
         return new CacheClearResult("cleared_to_quarantine", game.GameId, true, hasPossibleSaveData, detected, entry);
     }
 
@@ -162,13 +164,16 @@ public sealed partial class CacheManagementService(
         var game = gameRepository.GetById(entry.GameId);
         if (game is not null)
         {
-            gameRepository.Update(game with
-            {
-                CacheStatus = CacheStatus.Incomplete,
-                CacheSizeBytes = entry.SizeBytes,
-                ContainsPossibleSaveData = entry.ContainsPossibleSaveData,
-                UpdatedUtc = DateTimeOffset.UtcNow
-            });
+            gameRepository.UpdateCacheState(
+                game.GameId,
+                CacheStatus.Incomplete,
+                cacheRevision: null,
+                cacheSizeBytes: entry.SizeBytes,
+                lastCacheRefreshUtc: null,
+                lastPlayedUtc: null,
+                containsPossibleSaveData: entry.ContainsPossibleSaveData,
+                pendingManualSaveBackup: null,
+                updatedUtc: DateTimeOffset.UtcNow);
         }
 
         return new QuarantineRestoreResult("restored", entry.QuarantineId, entry.OriginalCacheRoot);

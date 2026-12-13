@@ -194,11 +194,19 @@ public static class WrapperProgram
 
     private static LaunchRequest ReadRequestFromDatabase(string gameId, WrapperOptions wrapperOptions)
     {
-        var options = string.IsNullOrWhiteSpace(wrapperOptions.DatabasePath)
-            ? new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())
-            : new DatabaseOptions(wrapperOptions.DatabasePath);
-        var factory = new SqliteConnectionFactory(options);
-        new MigrationRunner(factory).Initialize();
+        var resolvedPath = string.IsNullOrWhiteSpace(wrapperOptions.DatabasePath)
+            ? VgcSettingsStore.ResolveDatabasePath()
+            : wrapperOptions.DatabasePath;
+        SqliteConnectionFactory factory;
+        if (File.Exists(resolvedPath))
+        {
+            factory = new SqliteConnectionFactory(new DatabaseOptions(resolvedPath, BusyTimeoutMilliseconds: 1500, ReadOnly: true));
+        }
+        else
+        {
+            factory = new SqliteConnectionFactory(new DatabaseOptions(resolvedPath, BusyTimeoutMilliseconds: 1500));
+            new MigrationRunner(factory).Initialize();
+        }
         var repository = new GameRepository(factory);
         var game = WrapperGameResolver.Resolve(
             repository,
