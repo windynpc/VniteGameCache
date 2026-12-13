@@ -164,8 +164,9 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         var profile = GetProfile(saveProfileId);
         using var gameLock = RuntimeGameLock.TryAcquire(profile.GameId)
             ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", $"Cannot import saves while game is running: {profile.GameId}");
+        PrepareTarget(profile, inputPath);
         var backup = Backup(saveProfileId, SaveBackupType.BeforeImport, "Automatic backup before manual import.");
-        var imported = ImportInto(profile.ResolvedPath, inputPath);
+        var imported = ImportInto(profile, inputPath, true);
         return new SaveImportResult("imported", backup, imported);
     }
 
@@ -176,8 +177,9 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         var profile = GetProfile(backup.SaveProfileId);
         using var gameLock = RuntimeGameLock.TryAcquire(profile.GameId)
             ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", $"Cannot restore saves while game is running: {profile.GameId}");
+        PrepareTarget(profile, backup.BackupPath);
         var preRestore = Backup(profile.SaveProfileId, SaveBackupType.BeforeRestore, $"Automatic backup before restoring {backupId}.");
-        ImportInto(profile.ResolvedPath, backup.BackupPath);
+        ImportInto(profile, backup.BackupPath, false);
         new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow);
         return new SaveRestoreResult("restored", preRestore, backup.BackupPath);
     }
@@ -247,14 +249,63 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         return (fileCount, totalBytes);
     }
 
-    private static long ImportInto(string targetPath, string inputPath)
+    private static string Previous(SaveProfileRecord profile) =>
+        Path.TrimEndingDirectorySeparator(profile.ResolvedPath) + ".vgc-previous-" + SafeName(profile.SaveProfileId);
+
+    private void PrepareTarget(SaveProfileRecord profile, string input)
     {
+        var target = Path.GetFullPath(profile.ResolvedPath);
+        var game = new GameRepository(factory).GetById(profile.GameId)!;
+        static void Check(string path)
+        {
+            for (var p = Path.GetFullPath(path); p != null; p = Path.GetDirectoryName(p))
+                if ((Directory.Exists(p) || File.Exists(p)) && File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Unsafe save path");
+            if (Directory.Exists(path))
+                foreach (var item in Directory.EnumerateFileSystemEntries(path, "*", new EnumerationOptions
+                    { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false }))
+                    if (File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Unsafe save link");
+        }
+        if (new[] { input, profile.BackupRoot, game.SourceRoot }.Where(x => !string.IsNullOrWhiteSpace(x))
+            .Any(x => IsSubPathOrSame(target, x) || IsSubPathOrSame(x, target)) ||
+            (!string.IsNullOrWhiteSpace(game.CacheRoot) && IsSubPathOrSame(game.CacheRoot, target)) ||
+            new[] { Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.MyDocuments }
+                .Select(Environment.GetFolderPath).Where(x => x.Length > 0).Any(x => IsSubPathOrSame(x, target)) ||
+            Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(input))) == null)
+            throw new IOException("Unsafe or overlapping save paths");
+        Check(target);
+        Check(input);
+        var previous = Previous(profile);
+        if (Directory.Exists(previous))
+        {
+            Check(previous);
+            if (!Directory.Exists(target)) Directory.Move(previous, target);
+            else throw new IOException("Previous save tree requires review: " + previous);
+        }
+    }
+
+    private static long ImportInto(SaveProfileRecord profile, string inputPath, bool merge)
+    {
+        var targetPath = profile.ResolvedPath;
         var fullTarget = Path.GetFullPath(targetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var parent = Path.GetDirectoryName(fullTarget)
             ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "invalid_target_path", $"Cannot resolve parent directory: {targetPath}");
         Directory.CreateDirectory(parent);
 
-        if (File.Exists(fullTarget))
+        var kind = Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind");
+        var single = File.Exists(fullTarget);
+        if (!single && !Directory.Exists(fullTarget))
+        {
+            if (File.Exists(kind)) single = File.ReadAllText(kind) == "file";
+            else if (File.Exists(inputPath) && inputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                using var zip = ZipFile.OpenRead(inputPath);
+                single = zip.Entries.Count == 1 && zip.Entries[0].FullName.Equals(Path.GetFileName(fullTarget), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        File.WriteAllText(kind, single ? "file" : "directory");
+        if (single)
         {
             return ImportSingleFileAtomic(fullTarget, inputPath);
         }
@@ -266,10 +317,11 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
         var token = Guid.NewGuid().ToString("N");
         var stage = Path.Combine(parent, $".vgc-save-stage-{token}");
-        var previous = Path.Combine(parent, $".vgc-save-previous-{token}");
+        var previous = Previous(profile);
         Directory.CreateDirectory(stage);
         try
         {
+            if (merge && Directory.Exists(fullTarget)) CopyDirectoryToStage(fullTarget, stage);
             long count;
             if (File.Exists(inputPath) && Path.GetExtension(inputPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
             {
@@ -284,6 +336,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
             }
 
+            if (count == 0) throw new IOException("Empty save import");
             var hadExisting = Directory.Exists(fullTarget);
             if (hadExisting)
             {
@@ -305,7 +358,8 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
             if (hadExisting && Directory.Exists(previous))
             {
-                DeleteDirectoryClearingReadOnly(previous);
+                try { DeleteDirectoryClearingReadOnly(previous); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* Retain for explicit review on next operation. */ }
             }
 
             return count;
@@ -321,7 +375,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
     private static long ImportSingleFileAtomic(string fullTarget, string inputPath)
     {
-        if ((File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
+        if (File.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
         {
             throw new CacheException(CacheResultStatus.InvalidCachePath, "target_is_reparse_point", $"Target save file is a reparse point: {fullTarget}");
         }
@@ -351,24 +405,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
             }
 
-            File.Move(fullTarget, backupFile, overwrite: true);
-            try
-            {
-                File.Move(stageFile, fullTarget, overwrite: true);
-            }
-            catch
-            {
-                if (!File.Exists(fullTarget) && File.Exists(backupFile))
-                {
-                    File.Move(backupFile, fullTarget, overwrite: true);
-                }
-                throw;
-            }
-
-            if (File.Exists(backupFile))
-            {
-                File.Delete(backupFile);
-            }
+            File.Move(stageFile, fullTarget, overwrite: true);
             return 1;
         }
         finally

@@ -34,6 +34,18 @@ public sealed class SaveRestoreAtomicTests : IDisposable
         _service = new SaveProfileService(_factory);
     }
 
+    [Fact]
+    public void ImportPreservesOtherSlotsAndRefusesEmptyInput()
+    {
+        var id = _service.AddOrUpdate(new(_gameId, "Save", SaveProfileSourceType.Absolute, _saveDir, Path.Combine(_root,"backup"), true)).SaveProfileId;
+        var input = Directory.CreateDirectory(Path.Combine(_root, "input")).FullName;
+        File.WriteAllText(Path.Combine(_saveDir,"old"),"keep");
+        Assert.Throws<IOException>(() => _service.Import(id,input));
+        File.WriteAllText(Path.Combine(input,"new"),"new");
+        _service.Import(id,input);
+        Assert.True(File.Exists(Path.Combine(_saveDir,"old")));
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
