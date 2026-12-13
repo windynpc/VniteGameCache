@@ -45,6 +45,7 @@ internal sealed partial class MainForm
             ? Directory.EnumerateFiles(launcherRoot, "*.lnk").ToArray()
             : [];
         var thinLauncherRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers-v2");
+        var globalDefaultLaunchPolicy = VgcSettingsStore.Load().DefaultLaunchPolicy;
 
         var rows = games.AsParallel().AsOrdered().WithDegreeOfParallelism(4)
             .Select(game =>
@@ -135,7 +136,9 @@ internal sealed partial class MainForm
                     "检测中",
                     launchEvidence.GetValueOrDefault(game.GameId, archive is null ? "暂无真实启动记录" : "已导入，尚无真实启动记录"),
                     archive?.ArchivePath ?? "",
-                    launchExitStatus);
+                    launchExitStatus,
+                    FormatEffectiveLaunchPolicyBadge(game.LaunchPolicy, globalDefaultLaunchPolicy),
+                    game.IsPinned ? "永久固定" : "");
             })
             .ToList();
 

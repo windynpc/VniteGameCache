@@ -27,6 +27,7 @@ internal sealed partial class MainForm
             ("恢复上次接管状态", () => RunRestorePlan(text, "undo")),
             ("检查接管一致性", () => RequestTakeoverConsistency(apply: false)),
             ("一键安全修复", () => RequestTakeoverConsistency(apply: true)),
+            ("薄壳路由管理 (117 KiB v2)", () => OpenThinShellManagerDialog()),
             ("批量重新接管", () => BatchReAdoptSelected()),
             ("打开一致性诊断", OpenTakeoverConsistencyDiagnosticsReport),
             ("打开接管诊断", OpenAdoptDiagnosticsReport),
@@ -61,6 +62,7 @@ internal sealed partial class MainForm
         text.Text = BuildSettingsPageText();
         var buttons = CreatePageButtonBar(
             ("刷新", () => { LoadStatus(); text.Text = BuildSettingsPageText(); }),
+            ("全局启动策略", () => { ChangeGlobalLaunchPolicy(); text.Text = BuildSettingsPageText(); }),
             ("维护模式", ToggleMaintenanceMode),
             ("备份状态", BackupVgcState),
             ("恢复状态", RestoreVgcState),

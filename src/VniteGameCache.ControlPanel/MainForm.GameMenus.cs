@@ -208,6 +208,17 @@ internal sealed partial class MainForm
         AddMenuItem("清除接管属性", () => RequestClearTakeoverProperties(readopt: false, deletePluginRecord: false, dryRun: false));
         AddMenuItem("清除后重新检测", () => RequestClearTakeoverProperties(readopt: true, deletePluginRecord: false, dryRun: false));
         AddMenuItem("修改启动模式", ChangeSelectedLaunchMode);
+        AddMenuItem("修改启动策略", ChangeSelectedLaunchPolicy);
+        if (ThinShellRouting.TryNormalizeVniteId(row.VniteId, out _))
+        {
+            var thinMenu = new ToolStripMenuItem("薄壳路由 (117 KiB v2)");
+            thinMenu.DropDownItems.Add("切换为 v2 薄壳", null, async (_, _) => await ExecuteSingleThinShellActionAsync(row, "migrate"));
+            thinMenu.DropDownItems.Add("回滚为 Legacy 共享", null, async (_, _) => await ExecuteSingleThinShellActionAsync(row, "rollback"));
+            thinMenu.DropDownItems.Add("查询薄壳状态", null, async (_, _) => await ExecuteSingleThinShellActionAsync(row, "status"));
+            thinMenu.DropDownItems.Add(new ToolStripSeparator());
+            thinMenu.DropDownItems.Add("打开薄壳路由管理…", null, (_, _) => OpenThinShellManagerDialog(row.GameId));
+            _gameMenu.Items.Add(thinMenu);
+        }
         var mtoolArtifact = DetectMToolArtifact(row.CacheRoot, _sourcesProbed ? ContentSourceRoot(row) : "");
         if (mtoolArtifact?.Kind is "bat" or "exe")
         {

@@ -111,7 +111,7 @@ function stopControlCommands() {
 function nextRequest(prefix) {
   const root = getCommandsRoot()
   const pattern = new RegExp('^' + prefix + '(-[a-f0-9]{32})?-request[.]json$', 'i')
-  const queue = fs.readdirSync(root).filter(name => pattern.test(name))
+  const queue = fs.readdirSync(root).filter(name => pattern.test(name)).sort()
   if (queue.length > 1) pending = true
   return path.join(root, queue[0] || prefix + '-request.json')
 }
@@ -255,7 +255,7 @@ async function runControlCommandRequest() {
 
   const perGameRequestPath = nextRequest('per-game-wrapper')
   if (fs.existsSync(perGameRequestPath)) {
-    const perGameResultPath = path.join(getCommandsRoot(), 'per-game-wrapper-result.json')
+    const perGameResultPath = perGameRequestPath.replace(/-request[.]json$/i, '-result.json')
     let request = {}
     try {
       request = JSON.parse(fs.readFileSync(perGameRequestPath, 'utf8'))

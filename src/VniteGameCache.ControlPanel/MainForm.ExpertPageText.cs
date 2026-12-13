@@ -83,6 +83,7 @@ internal sealed partial class MainForm
             "",
             $"共享配置状态：{settingsHealth.Status}",
             $"共享配置路径：{settingsHealth.SettingsPath}",
+            $"默认启动策略：{TranslateLaunchPolicyName(settingsHealth.Settings.DefaultLaunchPolicy)}",
             $"数据库路径：{SafeResolve(VgcSettingsStore.ResolveDatabasePath)}",
             $"日志目录：{_logRoot}",
             $"命令目录：{_commandsRoot}",

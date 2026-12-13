@@ -34,6 +34,7 @@ internal sealed partial class MainForm
         actions.Controls.Add(CreateButton("开始游戏", (_, _) => LaunchSelectedGame()));
         actions.Controls.Add(CreateButton("停止游戏", (_, _) => StopCurrentSession(GetSelectedRow())));
         actions.Controls.Add(CreateButton("启动模式", (_, _) => ChangeSelectedLaunchMode()));
+        actions.Controls.Add(CreateButton("启动策略", (_, _) => ChangeSelectedLaunchPolicy()));
         split.Panel2.Controls.Add(_detailsText);
         split.Panel2.Controls.Add(actions);
         page.Controls.Add(split);
@@ -112,6 +113,7 @@ internal sealed partial class MainForm
             AutoSize = true
         };
         buttons.Controls.Add(CreateButton("刷新源状态", async (_, _) => await RefreshSourcesOnDemandAsync()));
+        buttons.Controls.Add(CreateButton("薄壳路由管理 (117 KiB v2)", (_, _) => OpenThinShellManagerDialog()));
         buttons.Controls.Add(CreateButton("启动", (_, _) => LaunchSelectedGame()));
         buttons.Controls.Add(CreateButton("诊断", (_, _) => DiagnoseSelectedGame()));
         buttons.Controls.Add(CreateButton("导出复制诊断", (_, _) => ExportSelectedCopyDiagnostics()));

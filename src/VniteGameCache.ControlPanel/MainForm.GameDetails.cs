@@ -75,6 +75,7 @@ internal sealed partial class MainForm
             (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : DescribeArchiveSourceSummary(row, _sourcesProbed) + "\r\n") +
             (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : $"压缩包准备耗时：{DescribeArchivePreparation(row.CacheRoot)}\r\n") +
             $"启动模式：{row.LaunchMode}\r\n" +
+            $"启动策略：{row.LaunchPolicy}\r\n" +
             $"启动状态：{row.LaunchStatus}\r\n" +
             $"最近启动证据：{row.LaunchEvidence}\r\n" +
             DescribeLaunchHistory(row.GameId) +

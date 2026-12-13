@@ -134,7 +134,9 @@ internal sealed partial class MainForm
         string TranslationStatus = "",
         string LaunchEvidence = "",
         string ArchivePath = "",
-        [property: System.ComponentModel.Browsable(false)] SessionExitStatus LaunchExitStatus = SessionExitStatus.Unknown);
+        [property: System.ComponentModel.Browsable(false)] SessionExitStatus LaunchExitStatus = SessionExitStatus.Unknown,
+        string LaunchPolicy = "智能",
+        string PinStatus = "");
 
     internal sealed record AdoptDiagnostics(
         string Status,

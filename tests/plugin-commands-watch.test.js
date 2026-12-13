@@ -61,6 +61,32 @@ async function main() {
     assert.strictEqual(payload.request_id, 'watch-test-1')
     assert.strictEqual(payload.ok, false)
 
+    // Verify paired per-request result files for concurrent per-game-wrapper-<id>-request.json items
+    const reqIdA = 'a'.repeat(32)
+    const reqIdB = 'b'.repeat(32)
+    const reqPathA = path.join(commandsRoot, `per-game-wrapper-${reqIdA}-request.json`)
+    const reqPathB = path.join(commandsRoot, `per-game-wrapper-${reqIdB}-request.json`)
+    const resPathA = path.join(commandsRoot, `per-game-wrapper-${reqIdA}-result.json`)
+    const resPathB = path.join(commandsRoot, `per-game-wrapper-${reqIdB}-result.json`)
+    fs.writeFileSync(reqPathA, JSON.stringify({ request_id: reqIdA, action: 'unsupported-a' }), 'utf8')
+    fs.writeFileSync(reqPathB, JSON.stringify({ request_id: reqIdB, action: 'unsupported-b' }), 'utf8')
+    let bothReceived = false
+    for (let i = 0; i < 60; i++) {
+      if (fs.existsSync(resPathA) && fs.existsSync(resPathB)) {
+        bothReceived = true
+        break
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.ok(bothReceived, 'Expected both paired per-game-wrapper-<id>-result.json files')
+    const payloadA = JSON.parse(fs.readFileSync(resPathA, 'utf8'))
+    const payloadB = JSON.parse(fs.readFileSync(resPathB, 'utf8'))
+    assert.strictEqual(payloadA.request_id, reqIdA)
+    assert.strictEqual(payloadB.request_id, reqIdB)
+    assert.strictEqual(payloadA.action, 'unsupported-a')
+    assert.strictEqual(payloadB.action, 'unsupported-b')
+    assert.ok(!fs.existsSync(reqPathA) && !fs.existsSync(reqPathB), 'Processed request files should be removed')
+
     for (const id of ['1', '2']) {
       fs.writeFileSync(path.join(commandsRoot, 'set-save-path-' + id.repeat(32) + '-request.json'), JSON.stringify({ id }))
     }
