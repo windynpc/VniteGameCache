@@ -13,14 +13,7 @@ public sealed partial class CacheManagementService(
     private readonly Func<string, long> availableFreeSpaceProvider = availableFreeSpaceProvider ?? ReadAvailableFreeSpace;
     private readonly Action<string> deleteDirectory = deleteDirectory ?? (path => Directory.Delete(path, recursive: true));
 
-    private static readonly string[] SaveDataPathHints =
-    [
-        "save",
-        "savedata",
-        "saves",
-        "UserData",
-        "www/save"
-    ];
+    private static readonly string[] SaveDataPathHints = SaveRadar.Common;
 
     private static readonly string[] ConfigDataPathHints =
     [
@@ -83,7 +76,7 @@ public sealed partial class CacheManagementService(
         {
             detected.AddRange(DetectUserData(game.WorkingDirectory, protectConfigFiles));
         }
-        var hasPossibleSaveData = game.ContainsPossibleSaveData || game.PendingManualSaveBackup || detected.Count > 0 ||
+        var hasPossibleSaveData = ContainsPossibleSaveFile(game.CacheRoot) || game.ContainsPossibleSaveData || game.PendingManualSaveBackup || detected.Count > 0 ||
                                   new SaveProfileRepository(factory).ListByGame(game.GameId).Any(profile => profile.IsEnabled);
         if (hasPossibleSaveData && !request.BackupSaves && !request.KeepUserData && !request.Force)
         {

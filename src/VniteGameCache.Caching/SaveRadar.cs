@@ -21,7 +21,7 @@ public static class SaveRadar
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] Common = ["save", "saves", "savedata", "www/save", "game/saves"];
+    internal static readonly string[] Common = ["UserData", "save", "saves", "savedata", "www/save", "game/saves"];
     private static string LocalRoot => Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot;
 
     public static string ResultPath(string gameId) => StatePath(gameId, "result");

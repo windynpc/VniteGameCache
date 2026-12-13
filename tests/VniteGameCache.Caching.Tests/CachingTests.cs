@@ -811,8 +811,8 @@ public sealed class CachingTests
         });
 
         var detectedSaveDir = Path.Combine(quarantineRoot, "q-detected-save");
-        Directory.CreateDirectory(detectedSaveDir);
-        File.WriteAllText(Path.Combine(detectedSaveDir, "slot1.rpgsave"), "save-data");
+        Directory.CreateDirectory(Path.Combine(detectedSaveDir, "deep"));
+        File.WriteAllText(Path.Combine(detectedSaveDir, "deep", "slot1.rmmzsave"), "save-data");
         repository.Create(new QuarantineEntryRecord
         {
             QuarantineId = "q-detected-save",

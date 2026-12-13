@@ -33,7 +33,8 @@ public static partial class AgentProgram
         var minFree = long.TryParse(ReadOption(args, "--minimum-free-space-bytes"), out var parsedFree) ? parsedFree : (long?)null;
         var maxItems = int.TryParse(ReadOption(args, "--max-items"), out var parsedMaxItems) ? parsedMaxItems : int.MaxValue;
         var service = CreateCacheManagementService(factory, ReadMinimumFreeSpace(args));
-        var expired = service.CleanupExpiredQuarantine(ReadQuarantineRetentionDays(args));
+        var expired = service.PlanCleanup(new CacheCleanupOptions(maxBytes, minFree)).RequiredReleaseBytes > 0
+            ? service.CleanupExpiredQuarantine(ReadQuarantineRetentionDays(args)) : null;
         var result = service.ApplyLruCleanup(new CacheCleanupOptions(maxBytes, minFree, AutoApply: true), maxItems);
         await WriteJsonAsync(new { expired_quarantine = expired, result });
         return result.Status is "cleaned" or "partial" or "not_needed" ? 0 : 20;

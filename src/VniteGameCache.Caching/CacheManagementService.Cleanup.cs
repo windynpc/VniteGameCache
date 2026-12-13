@@ -224,7 +224,8 @@ public sealed partial class CacheManagementService
                     }
 
                     var game = gameRepository.GetById(entry.GameId);
-                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath, game))
+                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath,
+                        new ArchiveSourceRepository(factory).GetByGameId(entry.GameId) is null ? game : null))
                     {
                         items.Add(new QuarantineCleanupItemResult(
                             entry.QuarantineId,
@@ -269,8 +270,18 @@ public sealed partial class CacheManagementService
     private static bool ContainsPossibleSaveFile(string root)
     {
         if (!Directory.Exists(root)) return false;
-        foreach (var file in EnumerateFilesWithoutReparsePoints(root))
+        foreach (var file in Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions
+                 { AttributesToSkip = 0, IgnoreInaccessible = false }))
         {
+            var attributes = File.GetAttributes(file);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                if (ContainsPossibleSaveFile(file)) return true;
+                continue;
+            }
+            if (Path.GetFileName(file).Equals("persistent", StringComparison.OrdinalIgnoreCase) ||
+                Path.GetExtension(file).ToLowerInvariant() is ".save" or ".rmmzsave") return true;
             var ext = Path.GetExtension(file);
             if (ext.Equals(".sav", StringComparison.OrdinalIgnoreCase) ||
                 ext.Equals(".rpgsave", StringComparison.OrdinalIgnoreCase) ||
