@@ -140,6 +140,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
     private static SaveBackupRecord CreateBackup(SaveProfileRecord profile, SaveBackupType backupType, string? note)
     {
+        CheckBackupRoot(profile);
         Directory.CreateDirectory(profile.BackupRoot);
         var backupId = $"save-backup-{Guid.NewGuid():N}";
         var path = Path.Combine(profile.BackupRoot, $"{SafeName(profile.DisplayName)}_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{backupId}.zip");
@@ -275,9 +276,21 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         return (fileCount, totalBytes);
     }
 
-    private static void WriteKind(SaveProfileRecord profile, bool single) =>
+    private static void WriteKind(SaveProfileRecord profile, bool single)
+    {
+        CheckBackupRoot(profile);
         AtomicFile.WriteAllText(Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind"),
             single ? "file" : "directory");
+    }
+
+    private static void CheckBackupRoot(SaveProfileRecord profile)
+    {
+        if (IsSubPathOrSame(profile.BackupRoot, profile.ResolvedPath))
+            throw new IOException("Backup directory inside save target");
+        for (var p = Path.GetFullPath(profile.BackupRoot); p != null; p = Path.GetDirectoryName(p))
+            if (Directory.Exists(p) && File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("Unsafe backup path");
+    }
 
     private static string Previous(SaveProfileRecord profile) =>
         Path.TrimEndingDirectorySeparator(profile.ResolvedPath) + ".vgc-previous-" + SafeName(profile.SaveProfileId);
@@ -306,6 +319,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             throw new IOException("Unsafe or overlapping save paths");
         Check(target);
         Check(input);
+        CheckBackupRoot(profile);
         var previous = Previous(profile);
         if (Directory.Exists(previous))
         {
@@ -334,9 +348,9 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 single = zip.Entries.Count == 1 && zip.Entries[0].FullName.Equals(Path.GetFileName(fullTarget), StringComparison.OrdinalIgnoreCase);
             }
         }
-        WriteKind(profile, single);
         if (single)
         {
+            WriteKind(profile, true);
             return ImportSingleFileAtomic(fullTarget, inputPath);
         }
 
@@ -367,6 +381,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             }
 
             if (count == 0) throw new IOException("Empty save import");
+            WriteKind(profile, false);
             var hadExisting = Directory.Exists(fullTarget);
             if (hadExisting)
             {
