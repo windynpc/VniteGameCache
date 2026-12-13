@@ -531,3 +531,24 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
   - `VniteGameCache.Agent.exe game-list` 对锁只读属性的非 WAL 备份副本（退出码 0、266 条、SHA-256 零变化、无 `-wal`/`-shm` 生成）以及直查生产库（退出码 0、266 条、主库及既有 WAL 哈希与修改时间零变化）均通过。
   - 加载已部署 `.NET 10` `CacheVerifier` 对全部 11 款 `Ready` 缓存游戏（含 5 款 RPG Maker MV/MZ，共 541 个引擎关键文件）只读抽查：热启动 `VerifyFast` **11 / 11 通过（0 误报）**；`Standard` 校验中 5 款 RPG Maker MV/MZ **5 / 5 通过（0 误报）**，另 1 款非 MV/MZ 游戏仅因游玩期增长的 `action_log.txt`（非关键文件，`critical = 0`）未过 `Standard` 且热启动不受影响。
 - **收口与边界**：已移走 `config/maintenance-mode.json` 并回读确认退出维护模式，临时解压与校验目录已清理，Vnite 保持运行。本轮未修改 NAS 原件、未扩大迁移其余 265 款游戏、未合并 `main` 且未推送远端；提交本回执后将对照 266 个生产标题执行 `main..HEAD` 全量新增行脱敏扫描与 `git diff --check`，等待用户拍板合并与推送。
+
+---
+
+## V2.2 独立分支实现与全量隔离验收回执（2026-12-14）
+
+- **分支与提交清单**：独立分支 `feat/v2.2-fast-launch-thin-ui`（基于 `main` / `origin/main` 基线 `15f27b5`），共 4 组实现提交（不含本回执提交）：
+  1. `bdc73a3`（V2.2-1）：开放三档启动策略（`FastLaunch` 智能 / `OfflineLaunch` 纯本地 / `StrictLaunch` 严格），`VgcSettings` 新增 `default_launch_policy`（`SchemaVersion == 1`）并补充无损更新与插件 `syncSharedSettings` 透传保留；`GameRepository` 新增局部更新 `UpdateLaunchPolicy`、Agent 新增 `game-set-launch-policy`；目录源与压缩包源 `OfflineLaunch` 就绪时实现零 NAS 访问并写入 `offline_launch: true` 与「纯本地 SSD 缓存命中（未检查源更新）」回执，`StrictLaunch` 强制探源并将校验至少提升至 `Standard`；`CacheRequest.PreloadedFiles` 消除热启动二次读库；`FileSystemScanner.Walk` 与 `SourceQuickProbe` 改用单次 `FileSystemEnumerable`（显式 `AttributesToSkip = 0`）+ 4 并发探测；`RobocopyRunner` 内存输出上限 2,000 行、`Planning.cs` 支持 `VGC_ROBOCOPY_NO_Z=1`；收口热路径临时 `JsonSerializerOptions` 为静态单例。
+  2. `f104437`（V2.2-2）：抽出无 WinForms 依赖 `SourceAvailabilityProber`（按 UNC 共享根/盘符 `Lazy<bool>` 并发熔断，266 款同根不可达仅探测根 1 次）；控制台 `LoadStatus` 改为默认本地优先零 NAS 访问，保留唯一 6 参数 `MainForm.BuildRows` 与 3 参数 `DescribeTranslationCapability` 反射入口，详情页/右键菜单/后台翻译扫描默认仅查本地 SSD；专家视图新增「刷新源状态」按钮与右键「刷新此游戏源状态」。
+  3. `a184994`（V2.2-3）：插件 `lib/commands.js` 将 `per-game-wrapper` 结果文件按请求 ID 严格配对（`per-game-wrapper-<id>-result.json`，兼容无 ID 旧名）并确定性排序队列；新增 `ThinShellRouting.cs` 与 `MainForm.ThinShell.cs` 实现「薄壳路由管理 (117 KiB v2)」弹窗与单款右键入口（只读扫描 `launchers-v2/<id>/VGC.Launcher.exe`、支持「未迁 MTool 游戏」筛选、`117 KiB × N` 空间预览、确认后串行迁移/回滚、运行中自动跳过、可取消并保留首次回滚快照）；接入全局与单款启动策略切换入口。
+  4. `2749cac`（V2.2-4）：`GameRepository` 新增局部更新 `UpdatePinned`，新增 `PinRetentionStore`（`VgcPaths.ConfigRoot/pin-retention.json` 原子写入，不升 Schema 6）并在 `CacheManagementService.Planning` 实现永久与 7 天/30 天限时 Pin 到期前 LRU 保护、到期自动释放；玩家视图新增顶部纯本地即时搜索框、列表固定/策略标识、「固定保留 ▾」「启动策略 ▾」「薄壳切换」入口、「今晚玩」队列持久化到 `ui-preferences.json`、预缓存进度条及单项失败跳过并留队标明原因；`RadarResult.SnapshotStatus` → `SaveRadarWorker` → `WrapperRunner` → `LaunchFeedback.SaveNotice` 仅在配置自动快照时追加「存档已快照 / 存档无变化 / 存档快照已跳过(...)」。
+- **自动化门禁与新增测试**：
+  - `dotnet build VniteGameCache.sln -c Release`：0 警告、0 错误；`VniteGameCache.Playnite`（`net462`）：0 警告、0 错误。
+  - `dotnet test VniteGameCache.sln -c Release --no-build`：**306 / 306 通过**（0 失败、0 跳过；较 V2.1 基线 278 项新增 **+28 项**自动化回归测试）。
+  - Vnite 插件（`src/VniteGameCache.Plugin`）：`npm test` **7 / 7 套通过**（含双并发 `per-game-wrapper-<id>-request.json` 与 `-result.json` 严格配对回归），`npm run build` 全量 **37 个 JS 文件（含 35 个 `lib` 模块）** 语法检查通过。
+  - SQLite 保持 **Schema 6**，无新增守护进程，`ArchitectureDecouplingTests`、`ControlPanelLoadTests`（6 参数反射）、`MToolCapabilityTests`（3 参数反射）、`WrapperTests` / `LaunchFeedbackTests`（普通热启动短回执）全量通过。
+- **发布包与隔离升级实跑验收**：
+  - `scripts/build-release.ps1` 干净产物 `VniteGameCache-v0.2.10-beta.1-win-x64.zip` SHA-256：`E48C67582F0CD7229070CEC4EFCEDBA91928A414ECCF4B9AA5A6C58ED6849443`。
+  - `python tests/upgrade-isolation.py` 全项通过：`ZIP 76/76` 成员与 `SHA256SUMS.txt` 全量匹配；117 KiB 原生薄壳 `bin/VGC.Launcher.exe` 保持 **119,808 bytes**、SHA-256 `5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15` 逐字节不变；截短清单/缺项拒绝、强锁指针回滚、正式升级 `127/127` 部署哈希复验、自定义库在线备份均通过；117 KiB 薄壳实跑 `TestGame` 生成自动快照 ZIP 并逐字节校验 `slot.sav`，隔离 SQLite `launch_sessions` 实测回读终态短回执为 `SSD 缓存命中 → 直接启动 → 游戏已退出 → 存档已快照`。临时 `artifacts/gate-*` 目录已清理。
+- **脱敏与边界审计**：
+  - `git diff --check main..HEAD` 零问题；4 笔实现提交共 3,173 行新增代码逐提交脱敏扫描命中 `username = 0`、`file_uri = 0`、`secret = 0`、`abs_path = 0`。
+  - 本轮未触碰生产 SQLite、NAS 原件、本机生产部署（`dist/current` 与 Vnite 生产插件）、未合并 `main`、未推送远端、未访问 Notion；真实桌面交互（薄壳批量迁移弹窗、玩家视图搜索/固定/今晚玩 UI、休眠 NAS 零唤醒实测）留待审阅放行与本机部署阶段验收。
