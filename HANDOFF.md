@@ -473,3 +473,25 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 从修复提交干净导出构建，正式 ZIP 74 项校验通过，SHA-256 为 946E17BEA22DD2C34F7DB45E1443C1B0F802716E68F083BB3AB1D80D7F4A1C18。版本化运行时新版本为 0868503893c1f5599a8aec9b62c0857371545fe0257193737b942137c4977547，共 18 项，经 current.json 原子切换。同步切换共享 bin，覆盖生产插件调用的 Agent 和控制台，生产插件文件逐项与新包一致。旧 bin、旧指针和独立部署清单保存在本机部署根的 update-backups/gate2-receipt-fix，125 项部署校验通过。唯一薄壳的 SHA-256 和修改时间切换前后及复验后均一致。
 - 在生产 Vnite 对唯一 MTool 样本点击开始和停止。确认本次共享 Wrapper 从新版本运行时启动。观察到薄壳、Wrapper、MTool 游戏和 6 个 NW.js 进程，连同辅助进程共 16 个 PID，停止后全部退出。Vnite 回到开始游戏按钮，宿主 Exit 后约 3.6 秒 SQLite 恢复 Ready。SQLite 与新版控制台均读到“SSD 缓存命中 → MTool 启动 → 已停止并恢复 Ready”，数据库 exit_code 为 NULL。其余 265 条游戏记录全行与备份一致。
 - 通过后移走维护标记并回读确认，恢复日常使用。Vnite 保持开启，需在激活时注册的自动任务下次正常启动时按原设置注册。无 NAS 原件修改、main 合并或推送。第二闸口已过，等待用户拍板。
+
+## V2.1B + V2.1A 独立分支完成与隔离验收回执（2026-12-14）
+
+- **分支与提交范围**：独立分支 `feat/v2.1-hardening-net10`（基于 `main` / `origin/main` 基线 `0346759`），共 10 笔实现提交（不含本回执提交）：
+  - **V2.1B（框架与构建现代化）**：`9e18488`（16 个工程升级 `.NET 10 LTS` + CPM `Directory.Packages.props` + `Microsoft.Data.Sqlite 10.0.16` / `SQLitePCLRaw 2.1.14` + 单一版本源与路径修复；Playnite 保持 `net462`）、`e161d90`（抽出 `VniteGameCache.Launching` 斩断 `Wrapper -> Agent` 与 `ControlPanel -> Wrapper` 编译依赖）、`106c6ae`（WinForms `.NET 10` 原生深色模式 `Application.SetColorMode(SystemColorMode.System)` + `ThemeColors` + 刷新 `README.md`）。
+  - **V2.1A（数据安全、并发与工程止血）**：`4bf3640`（隔离区含潜在存档或本地独有译文永久免按天数清理）、`96dcd78`（在线 `BackupDatabase()` 备份与原子恢复、`SqliteCacheMode.Private`、Wrapper 超时 `1500ms`、只读 CLI 切 `OpenReadOnlyFactory()`、`GameRepository` 按字段局部更新）、`0cdce13`（统一 `SaveRadarWorker` 与 `MainForm.GameDetails` 使用内部 `gameId`、修复独立模式自动快照被判 `Unknown` 跳过、普通存档恢复复用原子暂存/切换/回滚并延后 Vnite 路径追加请求）、`d75f768`（引擎感知关键数据文件分类与 `Fast` vs `Standard`/`Full` 校验分层、`ArchiveCachePreparer.DeletePrevious` 清除只读属性）、`6880dcb`（`Contracts` 收口 `VgcPaths` / `SafePath` / `AtomicFile` 根治沙盒漏日志、冷启动封面 >256 KiB 内存缩放、会话退出状态结构化 `SessionExitStatus`）、`b640eb7`（`commands.js` 升级 `fs.watch` + 30s 兜底、插件全量 37 个 JS 语法检查、CI 补齐原生薄壳与清单门禁、新增带 `-WhatIf` 预览的 `scripts/upgrade-local.ps1`）、`b9f1289`（修复 SQLite `PRAGMA busy_timeout` 先于条件性 `journal_mode = WAL` 执行，消除并发首开 `SQLITE_BUSY`）。
+- **工具链与自动门禁**：
+  - 本机已安装官方 `.NET SDK 10.0.405`（与既有 `8.0.423` 并存，SHA-512 校验通过，临时安装包与脚本已清理），运行时为 `Microsoft.NETCore.App 10.0.16` + `Microsoft.WindowsDesktop.App 10.0.16`；Playnite 工程仍以 `net462` 构建。
+  - `dotnet build VniteGameCache.sln -c Release`：0 警告、0 错误；`VniteGameCache.Playnite`（`net462`）：0 警告、0 错误。
+  - `dotnet test VniteGameCache.sln -c Release --no-build`：**269 / 269 通过**（0 失败、0 跳过；在既有 237 项基础上新增 32 项回归测试）。
+  - Vnite 插件（`src/VniteGameCache.Plugin`）：`npm test` **7 / 7 套通过**，`npm run build` 全量 **37 个 JS 文件（含 35 个 `lib` 模块）** 语法检查通过。
+  - `git diff --check main..HEAD` 零问题。
+- **正式发布包与原生薄壳校验**：
+  - `scripts/build-release.ps1` 干净产物 `VniteGameCache-v0.2.10-beta.1-win-x64.zip` SHA-256：`741C6695CA80065203E3232541B90E6F934D13B5EBC301E5604FA93CE68D203F`。
+  - `SHA256SUMS.txt` 全量逐项核验：**76 / 76 匹配（0 缺失、0 不匹配）**。
+  - 117 KiB 原生薄壳 `VGC.Launcher.exe`：**119,808 bytes**，SHA-256 `5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15`（与 `0346759` 基线逐字节一致）。
+- **全隔离沙盒 E2E 验收（全项通过）**：
+  - `scripts/upgrade-local.ps1 -WhatIf`：预览输出完整，沙盒目标目录零写入。
+  - `scripts/upgrade-local.ps1` 实跑：发布内容寻址 `.NET 10` 共享运行时（19 项，版本 `a454b7876f106666543eaff6b12c1fe02c51c4bbccbbdb98950eae3cb51c750d`），原子写入 `runtime/current.json`（76 bytes ASCII）并完成 68 项独立部署清单回读复验。
+  - 旧版 117 KiB 原生薄壳无缝拉起 `.NET 10` 共享运行时：正常启停 `ExitCode = 0`、`Status = NormalExit|Ready`；双开并发启动（`runtime-sessions = 2`）后单停实例 2，实例 1 保持运行，随后全停残留进程为 0。
+  - 日志全部收敛在隔离 `VGC_DATA_ROOT` 内（5 份日志文件），默认生产日志目录零新增。
+- **零生产触碰审计**：本轮未修改生产 SQLite 主库、未修改 NAS 原件、未覆盖本机生产部署（`dist/current` 与 Vnite 生产插件目录）、未合并 `main` 且未执行 `git push`。等待用户拍板部署与推送。
