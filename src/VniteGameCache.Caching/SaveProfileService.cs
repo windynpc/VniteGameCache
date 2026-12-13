@@ -31,7 +31,7 @@ public sealed record SaveRestoreResult(string Status, SaveBackupResult PreRestor
 
 public sealed class SaveProfileService(SqliteConnectionFactory factory)
 {
-    public SaveProfileRecord AddOrUpdate(SaveProfileCreateRequest request)
+    public SaveProfileRecord AddOrUpdate(SaveProfileCreateRequest request, bool persist = true)
     {
         var game = new GameRepository(factory).GetById(request.GameId) ?? throw new CacheException(CacheResultStatus.GameNotFound, "game_not_found", $"Game not found: {request.GameId}");
         var resolved = ResolvePath(game, request.SourceType, request.PathTemplate);
@@ -61,7 +61,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             IsEnabled = existing?.IsEnabled ?? true,
             CreatedUtc = existing?.CreatedUtc ?? DateTimeOffset.UtcNow
         };
-        repository.Upsert(profile);
+        if (persist) repository.Upsert(profile);
         return profile;
     }
 
@@ -129,7 +129,11 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
     public SaveBackupResult Backup(string saveProfileId, SaveBackupType backupType = SaveBackupType.Manual, string? note = null)
     {
-        var profile = GetProfile(saveProfileId);
+        return Register(CreateBackup(GetProfile(saveProfileId), backupType, note));
+    }
+
+    private static SaveBackupRecord CreateBackup(SaveProfileRecord profile, SaveBackupType backupType, string? note)
+    {
         Directory.CreateDirectory(profile.BackupRoot);
         var backupId = $"save-backup-{Guid.NewGuid():N}";
         var path = Path.Combine(profile.BackupRoot, $"{SafeName(profile.DisplayName)}_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{backupId}.zip");
@@ -146,8 +150,13 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             TotalBytes = stats.TotalBytes,
             Note = note
         };
+        return backup;
+    }
+
+    private SaveBackupResult Register(SaveBackupRecord backup)
+    {
         new SaveBackupRepository(factory).Create(backup);
-        new SaveProfileRepository(factory).UpdateBackupUtc(profile.SaveProfileId, DateTimeOffset.UtcNow);
+        new SaveProfileRepository(factory).UpdateBackupUtc(backup.SaveProfileId, DateTimeOffset.UtcNow);
         return new SaveBackupResult(backup.BackupId, backup.BackupPath, backup.FileCount, backup.TotalBytes);
     }
 
@@ -159,15 +168,25 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         return new SaveBackupResult("export", outputZipPath, stats.FileCount, stats.TotalBytes);
     }
 
-    public SaveImportResult Import(string saveProfileId, string inputPath)
+    public SaveImportResult Import(string saveProfileId, string inputPath) =>
+        Import(GetProfile(saveProfileId), inputPath);
+
+    public SaveImportResult Import(SaveProfileRecord profile, string inputPath)
     {
-        var profile = GetProfile(saveProfileId);
         using var gameLock = RuntimeGameLock.TryAcquire(profile.GameId)
             ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", $"Cannot import saves while game is running: {profile.GameId}");
         PrepareTarget(profile, inputPath);
-        var backup = Backup(saveProfileId, SaveBackupType.BeforeImport, "Automatic backup before manual import.");
+        var backup = CreateBackup(profile, SaveBackupType.BeforeImport, "Automatic backup before manual import.");
         var imported = ImportInto(profile, inputPath, true);
-        return new SaveImportResult("imported", backup, imported);
+        try
+        {
+            new SaveProfileRepository(factory).Upsert(profile);
+            return new SaveImportResult("imported", Register(backup), imported);
+        }
+        catch (Exception ex)
+        {
+            throw new IOException($"存档已导入，登记失败。备份位于 {backup.BackupPath}", ex);
+        }
     }
 
     public SaveRestoreResult Restore(string backupId)

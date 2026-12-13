@@ -7,7 +7,7 @@ public static class AtomicFile
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    public static void WriteAllText(string path, string content)
+    public static void WriteAllText(string path, string content, bool overwrite = true)
     {
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
@@ -20,7 +20,7 @@ public static class AtomicFile
         try
         {
             File.WriteAllText(tempPath, content, Utf8NoBom);
-            File.Move(tempPath, fullPath, overwrite: true);
+            File.Move(tempPath, fullPath, overwrite: overwrite);
         }
         finally
         {
@@ -41,7 +41,7 @@ public static class AtomicFile
         try
         {
             File.WriteAllBytes(tempPath, bytes);
-            File.Move(tempPath, fullPath, overwrite: true);
+            File.Move(tempPath, fullPath, overwrite: overwrite);
         }
         finally
         {

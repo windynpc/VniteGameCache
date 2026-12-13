@@ -288,7 +288,7 @@ async function deactivate(api) {
     clearInterval(pluginState.autoCleanupInterval)
     pluginState.autoCleanupInterval = null
   }
-  stopControlCommands()
+  await stopControlCommands()
   if (api && api.ipc && typeof api.ipc.removeHandler === 'function') {
     api.ipc.removeHandler('vgc:test-launch')
     api.ipc.removeHandler('vgc:get-last-result')

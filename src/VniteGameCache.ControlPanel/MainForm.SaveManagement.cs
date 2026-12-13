@@ -54,8 +54,8 @@ internal sealed partial class MainForm
                 SaveProfileSourceType.Absolute,
                 targetPath,
                 null,
-                true));
-            var result = service.Import(profile.SaveProfileId, dialog.SelectedPath);
+                true), persist: false);
+            var result = service.Import(profile, dialog.SelectedPath);
             var requestedVnitePathWrite = false;
             if (savePaths.Count == 0 && vniteGameId is not null)
             {
@@ -63,7 +63,7 @@ internal sealed partial class MainForm
                 requestedVnitePathWrite = true;
             }
             var vnitePathMessage = requestedVnitePathWrite
-                ? "\n已请求插件把目标目录追加写入 Vnite 存档路径；Vnite 正在运行时通常 10 秒内生效。"
+                ? "\n已请求插件把目标目录追加写入 Vnite 存档路径；Vnite 正在运行时通常 30 秒内生效。"
                 : "";
             MessageBox.Show(
                 this,
@@ -145,7 +145,7 @@ internal sealed partial class MainForm
     private void RequestAppendVniteSavePath(string gameId, string savePath)
     {
         Directory.CreateDirectory(_commandsRoot);
-        var requestPath = Path.Combine(_commandsRoot, "set-save-path-request.json");
+        var requestPath = Path.Combine(_commandsRoot, $"set-save-path-{Guid.NewGuid():N}-request.json");
         var payload = JsonSerializer.Serialize(new
         {
             command = "append-vnite-save-path",

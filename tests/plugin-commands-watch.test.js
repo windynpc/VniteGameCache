@@ -30,6 +30,7 @@ async function main() {
     const reqPath = path.join(commandsRoot, 'per-game-wrapper-request.json')
     const resPath = path.join(commandsRoot, 'per-game-wrapper-result.json')
 
+    await new Promise(resolve => setTimeout(resolve, 300))
     const started = Date.now()
     fs.writeFileSync(reqPath, JSON.stringify({
       request_id: 'watch-test-1',

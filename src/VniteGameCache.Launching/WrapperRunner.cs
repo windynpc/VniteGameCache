@@ -170,10 +170,7 @@ public static partial class WrapperRunner
                 game = games.GetById(request.GameId) ?? games.GetByVniteGameId(request.GameId);
                 if (!string.IsNullOrWhiteSpace(game?.CacheRoot) && !request.Arguments.Any(IsOriginalScriptMarker))
                 {
-                    candidates = new LaunchCandidateRepository(factory).ListByGame(game.GameId);
-                    var recipe = feedback.Preparation == "Success" ? null
-                        : new LaunchHistoryRepository(factory).LastSuccess(game.GameId, mode.ToString())?.Recipe;
-                    selectedEntry = LaunchRecipeSelection.Select(game.CacheRoot, game, candidates, mode, recipe);
+                    selectedEntry = LaunchPreflight.Decide(factory, game, mode, feedback.Preparation == "Success", out candidates);
                 }
             }
             catch (Exception error)

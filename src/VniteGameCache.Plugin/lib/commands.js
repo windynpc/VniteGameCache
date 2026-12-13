@@ -22,12 +22,20 @@ const {
 } = require('./migration')
 const { appendVniteSavePath, probeVniteSaveCapability } = require('./saves')
 
+let inFlight = null
+let pending = false
 function triggerControlCommandsNow() {
-  runControlCommandRequest().catch(async (error) => {
+  if (inFlight) { pending = true; return }
+  inFlight = Promise.all([
+    runControlCommandRequest().catch(async (error) => {
     await log('control_command_failed', { error: error.message })
-  })
+  }),
   runSavePathCommandRequest().catch(async (error) => {
     await log('save_path_command_failed', { error: error.message })
+  })]).finally(() => {
+    inFlight = null
+    if (pending && pluginState.controlCommandInterval) scheduleDebouncedControlCommands()
+    pending = false
   })
 }
 
@@ -72,7 +80,11 @@ function scheduleControlCommands() {
   // Immediate catch-up for any request written before activation, plus 30s fallback polling.
   scheduleDebouncedControlCommands()
   pluginState.controlCommandInterval = setInterval(() => {
-    triggerControlCommandsNow()
+    if (!pluginState.controlCommandWatcher) {
+      clearInterval(pluginState.controlCommandInterval)
+      pluginState.controlCommandInterval = null
+      scheduleControlCommands()
+    } else triggerControlCommandsNow()
   }, 30_000)
   if (typeof pluginState.controlCommandInterval.unref === 'function') {
     pluginState.controlCommandInterval.unref()
@@ -92,6 +104,8 @@ function stopControlCommands() {
     clearInterval(pluginState.controlCommandInterval)
     pluginState.controlCommandInterval = null
   }
+  pending = false
+  return inFlight
 }
 
 async function runControlCommandRequest() {
@@ -105,11 +119,11 @@ async function runControlCommandRequest() {
     let request
     try {
       request = JSON.parse(fs.readFileSync(restorePath, 'utf8').replace(/^\uFEFF/, ''))
-      fs.rmSync(restorePath)
       const age = Date.now() - Date.parse(request.requested_utc)
       if (!Number.isFinite(age) || age < 0 || age > 60000) throw Error('请求已过期')
       const result = await require('./restore').restore(request)
       writeCommandResult(resultPath, { ...result, request_id: request.request_id })
+      fs.rmSync(restorePath, { force: true })
     } catch (error) {
       writeCommandResult(resultPath, { request_id: request?.request_id, error: error.message })
     }
@@ -342,10 +356,10 @@ async function runSavePathCommandRequest() {
     return
   }
 
-  const requestPath = path.join(getCommandsRoot(), 'set-save-path-request.json')
-  if (!fs.existsSync(requestPath)) {
-    return
-  }
+  const root = getCommandsRoot()
+  const queue = fs.readdirSync(root).filter(name => /^set-save-path(-[a-f0-9]{32})?-request[.]json$/i.test(name))
+  if (!queue.length) return
+  const requestPath = path.join(root, queue[0])
 
   let request = {}
   try {
@@ -356,7 +370,6 @@ async function runSavePathCommandRequest() {
     return
   }
 
-  fs.rmSync(requestPath, { force: true })
   pluginState.savePathCommandRunning = true
   try {
     const result = await appendVniteSavePath(request)
@@ -365,6 +378,8 @@ async function runSavePathCommandRequest() {
     await pluginState.apiRef.PluginDB.setValue('lastVniteSaveCapability', capability)
     writeVniteSavePathDiagnostics(capability)
     await log('control_panel_save_path_append_success', result)
+    fs.rmSync(requestPath, { force: true })
+    if (queue.length > 1) pending = true
   } catch (error) {
     await pluginState.apiRef.PluginDB.setValue('lastSavePathAppend', {
       success: false,

@@ -26,7 +26,7 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public static string DefaultRoot => Path.Combine(
-        Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "zscripter-handoff");
+        VniteGameCache.Contracts.VgcPaths.DataRoot, "zscripter-handoff");
 
     public ZScripterExportPreview PreviewExport(string gameId, ZScripterExportOptions options) =>
         Plan(GetGame(gameId), options).Preview;

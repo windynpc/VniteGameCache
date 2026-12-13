@@ -75,7 +75,6 @@ internal sealed partial class MainForm
                     : launchState switch
                     {
                         "启动失败" or "Agent 拒绝" or "缓存启动程序缺失" => SessionExitStatus.LaunchFailed,
-                        "游戏进程已启动（画面待确认）" or "已在运行，忽略重复启动" => SessionExitStatus.Running,
                         "监控已结束，派生进程待验证" or "已交给游戏进程" => SessionExitStatus.NormalExit,
                         _ => SessionExitStatus.Unknown
                     };

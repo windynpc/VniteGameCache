@@ -58,7 +58,7 @@ internal sealed partial class MainForm : Form
     private readonly string _maintenanceModePath = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "maintenance-mode.json");
     private readonly string _projectRoot = ResolveProjectRoot();
     private readonly string _uiConfigPath = Path.Combine(
-        Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "config", "control-panel-ui.json");
+        VniteGameCache.Contracts.VgcPaths.DataRoot, "config", "control-panel-ui.json");
     private readonly string _stateBackupRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "backups", "state");
     private List<GameRow> _allRows = [];
     private bool _archiveImportPending;

@@ -5,7 +5,15 @@ namespace VniteGameCache.Launching;
 
 public static class LaunchPreflight
 {
-    public static string Describe(GameRecord game, VgcSettings settings)
+    internal static SelectedLaunchEntry? Decide(SqliteConnectionFactory factory, GameRecord game,
+        VgcLaunchMode mode, bool refreshed, out IReadOnlyList<GameLaunchCandidateRecord> candidates)
+    {
+        candidates = new LaunchCandidateRepository(factory).ListByGame(game.GameId);
+        var recipe = refreshed ? null : new LaunchHistoryRepository(factory).LastSuccess(game.GameId, mode.ToString())?.Recipe;
+        return LaunchRecipeSelection.Select(game.CacheRoot!, game, candidates, mode, recipe);
+    }
+
+    public static string Describe(GameRecord game, VgcSettings settings, SqliteConnectionFactory? factory = null)
     {
         if (game.CacheStatus != CacheStatus.Ready)
             return $"缓存状态：{game.CacheStatus}\r\n结果：待缓存就绪后确认实际启动程序。";
@@ -42,7 +50,10 @@ public static class LaunchPreflight
                 _ => settings
             };
             var junction = new PreviewJunctionManager();
-            var plan = new LaunchPreferenceResolver(junction).Resolve(game.GameId, cacheExecutable, cacheWorkingDirectory, effectiveSettings);
+            var selected = factory is null ? null : Decide(factory, game,
+                VgcSettingsStore.ParseLaunchMode(effectiveSettings.DefaultLaunchMode), game.SourceRevision > game.CacheRevision, out _);
+            var plan = new LaunchPreferenceResolver(junction).Resolve(game.GameId, cacheExecutable, cacheWorkingDirectory,
+                effectiveSettings, selected?.Path, selected?.Explicit == true);
             return string.Join("\r\n", new[]
             {
                 $"有效模式：{VgcSettingsStore.ParseLaunchMode(effectiveSettings.DefaultLaunchMode)}",

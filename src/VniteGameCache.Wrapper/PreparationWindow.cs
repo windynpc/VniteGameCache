@@ -153,7 +153,7 @@ internal sealed class PreparationWindow : IAsyncDisposable
         {
             EnsureWinFormsThemeInitialized();
             var logRoot = VgcSettingsStore.ResolveLogRoot();
-            var localRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot;
+            var localRoot = VniteGameCache.Contracts.VgcPaths.DataRoot;
             using var window = new PreparationForm(Path.GetFileName(Path.TrimEndingDirectorySeparator(request.WorkingDirectory)), cancel);
             lock (gate)
             {

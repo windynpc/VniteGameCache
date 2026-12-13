@@ -15,7 +15,7 @@ public sealed partial class TranslationAssets(string root)
     private static readonly string[] Names = ["ManualTransFile.json", "TrsData.bin", "MTool挂载翻译.txt"];
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
     public static TranslationAssets Default() => new(Path.Combine(
-        Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot, "translation-assets"));
+        VniteGameCache.Contracts.VgcPaths.DataRoot, "translation-assets"));
 
     internal static bool ContainsLocalOnlyTranslations(string directoryPath, GameRecord? game)
     {
