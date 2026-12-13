@@ -43,6 +43,13 @@ def run(args, fail=False):
 
 manifest.write_bytes(contents.splitlines()[0])
 run(upgrade + ['-WhatIf'], True)
+asset = 'plugin/lib/logs.js'
+missing = package/asset
+original = missing.read_bytes()
+missing.unlink()
+manifest.write_bytes(b''.join(line for line in contents.splitlines(True) if not line.endswith((asset+'\n').encode()) and asset.encode() not in line))
+run(upgrade + ['-WhatIf'], True)
+missing.write_bytes(original)
 manifest.write_bytes(contents)
 run(upgrade + ['-WhatIf'])
 assert not any(p.exists() for p in (data,deploy,host))
@@ -71,7 +78,13 @@ radar.mkdir(exist_ok=True)
 current = deploy/'dist/current'
 pointer = data/'runtime/current.json'
 pointer.parent.mkdir(parents=True)
-pointer.write_bytes(b'old')
+old_build = '0'*64
+old_pointer = json.dumps(dict(build=old_build), separators=(',', ':')).encode()
+pointer.write_bytes(old_pointer)
+legacy = pointer.parent/'releases'/old_build
+legacy.mkdir(parents=True)
+for n in range(18):
+    (legacy/('legacy-%02d.dll' % n)).write_bytes(b'fixture')
 trees = [host,current/'plugin',current/'bin']
 for tree in trees:
     tree.mkdir(parents=True)
@@ -79,7 +92,9 @@ for tree in trees:
     (tree/('VniteGameCache.Agent.exe' if tree.name=='bin' else 'index.js')).write_bytes(b'V2')
 with pointer.open('rb') as lock:
     run(upgrade+['-BackupTag','rollback'],True)
-assert pointer.read_bytes()==b'old'
+assert pointer.read_bytes()==old_pointer
+assert not list(current.glob('SHA256SUMS.local-*'))
+assert len(list(legacy.iterdir())) == 18
 for tree in trees:
     assert len(list(tree.iterdir()))==2
 assert list(host.parent.glob('host.stage-rollback'))
@@ -89,6 +104,19 @@ for tree in trees:
 with sqlite3.connect(deploy/'update-backups/success/database.db') as check:
     assert check.execute('select game_id from games').fetchone()==(game,)
 assert len(pointer.read_bytes())==76
+assert len(list(legacy.iterdir())) == 18
+runtime = pointer.parent/'releases'/json.loads(pointer.read_bytes())['build']
+roots = dict(bin=current/'bin', plugin=current/'plugin', host=host, runtime=runtime)
+lines = (current/'SHA256SUMS.local-success.txt').read_text().splitlines()
+for line in lines:
+    digest, name = line.split('  ', 1)
+    if name == 'current.json':
+        item = pointer
+    else:
+        component, rel = name.split('/',1)
+        item = roots[component]/rel
+    assert hashlib.sha256(item.read_bytes()).hexdigest().lower() == digest.lower()
+print('deployment hashes',len(lines),flush=True)
 shell = data/'launchers-v2'/game/'VGC.Launcher.exe'
 shell.parent.mkdir(parents=True)
 shutil.copyfile(package/'bin/VGC.Launcher.exe',shell)
