@@ -8,6 +8,15 @@ const prevDataRoot = process.env.VGC_DATA_ROOT
 process.env.VGC_DATA_ROOT = tempRoot
 
 const pluginState = require('../src/VniteGameCache.Plugin/lib/state')
+const saves = require('../src/VniteGameCache.Plugin/lib/saves')
+const calls = []
+let unblock
+saves.appendVniteSavePath = async request => {
+  calls.push(request.id)
+  if (calls.length === 1) await new Promise(resolve => { unblock = resolve })
+  return { success: true }
+}
+saves.probeVniteSaveCapability = async () => ({})
 const { scheduleControlCommands, stopControlCommands } = require('../src/VniteGameCache.Plugin/lib/commands')
 
 async function main() {
@@ -52,7 +61,17 @@ async function main() {
     assert.strictEqual(payload.request_id, 'watch-test-1')
     assert.strictEqual(payload.ok, false)
 
-    stopControlCommands()
+    for (const id of ['1', '2']) {
+      fs.writeFileSync(path.join(commandsRoot, 'set-save-path-' + id.repeat(32) + '-request.json'), JSON.stringify({ id }))
+    }
+    for (let i = 0; i < 40 && !unblock; i++) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.ok(unblock)
+    const draining = stopControlCommands()
+    assert.ok(draining)
+    unblock()
+    await draining
+    assert.deepStrictEqual(calls.sort(), ['1', '2'])
+    assert.ok(!fs.readdirSync(commandsRoot).some(name => name.startsWith('set-save-path-')))
     assert.strictEqual(pluginState.controlCommandWatcher, null)
     assert.strictEqual(pluginState.controlCommandInterval, null)
     assert.strictEqual(pluginState.controlCommandDebounce, null)

@@ -47,9 +47,9 @@ internal sealed partial class MainForm
     private async Task<JsonElement> SendRestoreCommand(string action, string direction, string? token)
     {
         Directory.CreateDirectory(_commandsRoot);
-        var path = Path.Combine(_commandsRoot, "restore-plan-request.json");
-        var result = Path.Combine(_commandsRoot, "restore-plan-result.json");
         var id = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(_commandsRoot, $"restore-plan-{id}-request.json");
+        var result = Path.Combine(_commandsRoot, $"restore-plan-{id}-result.json");
         if (File.Exists(path)) throw new IOException("已有请求待处理，请确认 Vnite 插件已启动。");
         AtomicFile.WriteAllText(path, JsonSerializer.Serialize(new { request_id = id, requested_utc = DateTimeOffset.UtcNow, action, direction, token }), overwrite: false);
         for (var i = 0; i < 240 && !IsDisposed; i++)
@@ -59,6 +59,7 @@ internal sealed partial class MainForm
             using var response = JsonDocument.Parse(await File.ReadAllTextAsync(result));
             var root = response.RootElement;
             if (!root.TryGetProperty("request_id", out var value) || value.GetString() != id) continue;
+            File.Delete(result);
             if (root.TryGetProperty("error", out var error)) throw new IOException(error.GetString());
             return root.Clone();
         }

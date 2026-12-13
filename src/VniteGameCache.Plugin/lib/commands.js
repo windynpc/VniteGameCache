@@ -113,9 +113,11 @@ async function runControlCommandRequest() {
     return
   }
 
-  const restorePath = path.join(getCommandsRoot(), 'restore-plan-request.json')
-  if (fs.existsSync(restorePath)) {
-    const resultPath = path.join(getCommandsRoot(), 'restore-plan-result.json')
+  const restores = fs.readdirSync(getCommandsRoot()).filter(name => /^restore-plan(-[a-f0-9]{32})?-request[.]json$/i.test(name))
+  if (restores.length) {
+    const restorePath = path.join(getCommandsRoot(), restores[0])
+    const resultPath = restorePath.replace(/-request[.]json$/, '-result.json')
+    if (restores.length > 1) pending = true
     let request
     try {
       request = JSON.parse(fs.readFileSync(restorePath, 'utf8').replace(/^\uFEFF/, ''))
@@ -123,10 +125,10 @@ async function runControlCommandRequest() {
       if (!Number.isFinite(age) || age < 0 || age > 60000) throw Error('请求已过期')
       const result = await require('./restore').restore(request)
       writeCommandResult(resultPath, { ...result, request_id: request.request_id })
-      fs.rmSync(restorePath, { force: true })
     } catch (error) {
       writeCommandResult(resultPath, { request_id: request?.request_id, error: error.message })
     }
+    fs.rmSync(restorePath, { force: true })
     return
   }
 
@@ -359,7 +361,12 @@ async function runSavePathCommandRequest() {
   const root = getCommandsRoot()
   const queue = fs.readdirSync(root).filter(name => /^set-save-path(-[a-f0-9]{32})?-request[.]json$/i.test(name))
   if (!queue.length) return
-  const requestPath = path.join(root, queue[0])
+  for (const name of queue) {
+    await processSavePath(path.join(root, name))
+  }
+}
+
+async function processSavePath(requestPath) {
 
   let request = {}
   try {
@@ -379,7 +386,6 @@ async function runSavePathCommandRequest() {
     writeVniteSavePathDiagnostics(capability)
     await log('control_panel_save_path_append_success', result)
     fs.rmSync(requestPath, { force: true })
-    if (queue.length > 1) pending = true
   } catch (error) {
     await pluginState.apiRef.PluginDB.setValue('lastSavePathAppend', {
       success: false,
