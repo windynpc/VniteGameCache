@@ -192,8 +192,11 @@ function Check-Tree($path) {
     }
 }
 function Stage-Tree($name,$target,$entries,$immutable) {
-    $stage = "$target.stage-$BackupTag"
-    $old = "$target.previous-$BackupTag"
+    # Nest transient copies so host plugin discovery cannot load a second manifest.
+    $work = "$target.vgc-transaction-$BackupTag"
+    if (Test-Path -LiteralPath $work) { throw "Existing transaction: $work" }
+    $stage = Join-Path $work 'stage'
+    $old = Join-Path $work 'previous'
     $backup = Join-Path $backupRoot $name
     $exists = Test-Path -LiteralPath $target
     if ((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $old)) { throw 'Stale upgrade staging' }
@@ -206,6 +209,7 @@ function Stage-Tree($name,$target,$entries,$immutable) {
         if (@(Get-ChildItem -LiteralPath $target -File -Force -Recurse).Count -ne $entries.Count) { throw 'Invalid runtime set' }
         $stage = $target
     } else {
+        New-Item -ItemType Directory -Path $work -Force | Out-Null
         $changes.Add([pscustomobject]@{Target=$target;Stage=$stage;Old=$old;Installed=$false;Moved=$false;Entries=$entries})
         if ($exists) { Copy-Item -LiteralPath $backup -Destination $stage -Recurse -Force }
         else { New-Item -ItemType Directory -Path $stage -Force | Out-Null }

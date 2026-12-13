@@ -97,7 +97,8 @@ assert not list(current.glob('SHA256SUMS.local-*'))
 assert len(list(legacy.iterdir())) == 18
 for tree in trees:
     assert len(list(tree.iterdir()))==2
-assert list(host.parent.glob('host.stage-rollback'))
+assert (root/'host.vgc-transaction-rollback/stage/index.js').is_file()
+assert not list(root.glob('host.*/manifest.json'))
 run(upgrade+['-BackupTag','success'])
 for tree in trees:
     assert (tree/'private.txt').read_bytes()==b'keep'

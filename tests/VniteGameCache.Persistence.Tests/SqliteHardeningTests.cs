@@ -44,6 +44,26 @@ public sealed class SqliteHardeningTests : IDisposable
         Assert.Equal("Committed",games.GetById("first")!.DisplayName);
     }
 
+    [Fact]
+    public void UnrelatedDatabaseCannotReplaceVgc()
+    {
+        var path = Path.Combine(_root, "real.db");
+        var wrong = Path.Combine(_root, "other.db");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(path));
+        new MigrationRunner(factory).Initialize();
+        var games = new GameRepository(factory);
+        games.Create(SampleGame("stay","Keep"));
+        using (var other = new SqliteConnection($"Data Source={wrong};Pooling=False"))
+        {
+            other.Open();
+            using var command = other.CreateCommand();
+            command.CommandText = "CREATE TABLE unrelated(x)";
+            command.ExecuteNonQuery();
+        }
+        Assert.Throws<SqliteException>(() => SqliteMaintenance.RestoreAtomic(wrong,path));
+        Assert.Equal("Keep",games.GetById("stay")!.DisplayName);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

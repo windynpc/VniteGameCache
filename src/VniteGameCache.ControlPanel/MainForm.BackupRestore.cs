@@ -105,10 +105,8 @@ internal sealed partial class MainForm
             var tempDbSnapshot = Path.Combine(Path.GetTempPath(), $"vgc-state-db-{Guid.NewGuid():N}.db");
             try
             {
-                if (File.Exists(databasePath))
-                {
-                    SqliteMaintenance.BackupOnline(databasePath, tempDbSnapshot, overwrite: true);
-                }
+                SqliteMaintenance.BackupOnline(databasePath, tempDbSnapshot, overwrite: true);
+                SqliteMaintenance.VerifySnapshot(tempDbSnapshot);
 
                 using (var archive = ZipFile.Open(path, ZipArchiveMode.Create))
                 {

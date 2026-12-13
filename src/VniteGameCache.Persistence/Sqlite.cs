@@ -147,6 +147,15 @@ public static class SqliteMaintenance
         }
     }
 
+    public static void VerifySnapshot(string path)
+    {
+        using var source = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        source.Open();
+        using var snapshot = source.BeginTransaction(deferred: true);
+        ValidateIntegrity(source, snapshot);
+    }
+
     public static void RestoreAtomic(string backupPath, string targetDatabasePath, Action? commitSettings = null, Action? rollbackSettings = null)
     {
         if (!File.Exists(backupPath))

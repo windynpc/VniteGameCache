@@ -12,7 +12,11 @@ public static partial class AgentProgram
         if (args is ["upgrade-backup", var destination])
         {
             var database = VgcSettingsStore.ResolveDatabasePath();
-            if (File.Exists(database)) SqliteMaintenance.BackupOnline(database, destination);
+            if (File.Exists(database))
+            {
+                SqliteMaintenance.BackupOnline(database, destination);
+                SqliteMaintenance.VerifySnapshot(destination);
+            }
             else if (File.Exists(VgcSettingsStore.LoadWithDiagnostics().SettingsPath) ||
                      !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VGC_DB_PATH")))
                 throw new FileNotFoundException("Configured database is missing");
