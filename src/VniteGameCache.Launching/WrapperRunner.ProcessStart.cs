@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using VniteGameCache.Contracts;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public static partial class WrapperRunner
 {

@@ -1,18 +1,33 @@
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
+
+public sealed record WrapperOptions(
+    string? RequestJson,
+    string? RequestFile,
+    string? GameId,
+    string? DatabasePath,
+    string? AgentPath,
+    string? LogDirectory,
+    string? DotnetPath,
+    string? VniteId = null,
+    string? SourceRoot = null,
+    string? ShortcutPath = null, string? Frontend = null, string FrontendInstance = "default");
+
+public sealed record WrapperRunResult(int ExitCode, LaunchResult Result);
 
 public static partial class WrapperRunner
 {
     public static async Task<WrapperRunResult> RunAsync(
         LaunchRequest request,
         WrapperOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<LaunchRequest, string?, Action, IAsyncDisposable>? createPreparationWindow = null)
     {
         var started = DateTimeOffset.UtcNow;
         var feedback = new LaunchFeedback();
-        var result = await RunCoreAsync(request, options, feedback, started, cancellationToken);
+        var result = await RunCoreAsync(request, options, feedback, started, cancellationToken, createPreparationWindow);
         var receipt = feedback.Create(result.Result);
         try
         {
@@ -47,7 +62,12 @@ public static partial class WrapperRunner
             BusyTimeoutMilliseconds: 100));
 
     private static async Task<WrapperRunResult> RunCoreAsync(
-        LaunchRequest request, WrapperOptions options, LaunchFeedback feedback, DateTimeOffset started, CancellationToken cancellationToken)
+        LaunchRequest request,
+        WrapperOptions options,
+        LaunchFeedback feedback,
+        DateTimeOffset started,
+        CancellationToken cancellationToken,
+        Func<LaunchRequest, string?, Action, IAsyncDisposable>? createPreparationWindow = null)
     {
         var log = new StructuredLogger(options.LogDirectory);
         var validationError = LaunchRequestValidator.Validate(request);
@@ -84,11 +104,11 @@ public static partial class WrapperRunner
         PrepareLaunchResponse prepareResponse;
         try
         {
-            var showPreparation = OperatingSystem.IsWindows() && Environment.UserInteractive &&
+            var showPreparation = createPreparationWindow is not null && OperatingSystem.IsWindows() && Environment.UserInteractive &&
                 Environment.GetEnvironmentVariable("VGC_DISABLE_PREPARATION_WINDOW") != "1";
             prepareResponse = await PreparationFeedback.RunAsync(
                 token => agentClient.PrepareAsync(request, token),
-                showPreparation ? cancel => new PreparationWindow(request, options.DatabasePath, cancel) : null,
+                showPreparation ? cancel => createPreparationWindow!(request, options.DatabasePath, cancel) : null,
                 cancellationToken);
         }
         catch (OperationCanceledException)

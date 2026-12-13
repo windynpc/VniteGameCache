@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 internal sealed class GameProcessJob : IDisposable
 {

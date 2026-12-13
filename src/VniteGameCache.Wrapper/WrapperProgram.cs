@@ -1,22 +1,9 @@
 using System.Text.Json;
 using VniteGameCache.Contracts;
+using VniteGameCache.Launching;
 using VniteGameCache.Persistence;
 
 namespace VniteGameCache.Wrapper;
-
-public sealed record WrapperOptions(
-    string? RequestJson,
-    string? RequestFile,
-    string? GameId,
-    string? DatabasePath,
-    string? AgentPath,
-    string? LogDirectory,
-    string? DotnetPath,
-    string? VniteId = null,
-    string? SourceRoot = null,
-    string? ShortcutPath = null, string? Frontend = null, string FrontendInstance = "default");
-
-public sealed record WrapperRunResult(int ExitCode, LaunchResult Result);
 
 public static class WrapperProgram
 {
@@ -30,7 +17,11 @@ public static class WrapperProgram
         {
             var options = ParseArgs(args);
             var request = await ReadRequestAsync(options);
-            runResult = await WrapperRunner.RunAsync(request, options, CancellationToken.None);
+            runResult = await WrapperRunner.RunAsync(
+                request,
+                options,
+                CancellationToken.None,
+                (req, dbPath, cancel) => new PreparationWindow(req, dbPath, cancel));
         }
         catch (Exception error)
         {

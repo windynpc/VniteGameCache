@@ -1,4 +1,3 @@
-using System.Reflection;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
@@ -53,10 +52,6 @@ public sealed class LaunchPreflightTests
         CacheStatus = status
     };
 
-    private static string Describe(GameRecord game, VgcSettings settings)
-    {
-        var service = typeof(UiFeatureRegistry).Assembly.GetType("VniteGameCache.ControlPanel.LaunchPreflight")!;
-        var method = service.GetMethod("Describe", BindingFlags.Static | BindingFlags.Public)!;
-        return (string)method.Invoke(null, [game, settings])!;
-    }
+    private static string Describe(GameRecord game, VgcSettings settings) =>
+        VniteGameCache.Launching.LaunchPreflight.Describe(game, settings);
 }

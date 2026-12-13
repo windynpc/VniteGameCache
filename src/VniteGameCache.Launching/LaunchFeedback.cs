@@ -1,7 +1,7 @@
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 internal sealed class LaunchFeedback
 {

@@ -2,7 +2,7 @@ using System.Diagnostics;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public static partial class WrapperRunner
 {

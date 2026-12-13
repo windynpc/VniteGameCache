@@ -1,4 +1,5 @@
 using VniteGameCache.Contracts;
+using VniteGameCache.Launching;
 using VniteGameCache.Wrapper;
 
 namespace VniteGameCache.Wrapper.Tests;

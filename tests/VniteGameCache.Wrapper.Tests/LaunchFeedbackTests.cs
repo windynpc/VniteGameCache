@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
+using VniteGameCache.Launching;
 using VniteGameCache.Wrapper;
 
 namespace VniteGameCache.Wrapper.Tests;

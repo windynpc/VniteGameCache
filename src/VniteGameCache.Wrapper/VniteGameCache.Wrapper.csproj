@@ -3,7 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\VniteGameCache.Contracts\VniteGameCache.Contracts.csproj" />
     <ProjectReference Include="..\VniteGameCache.Persistence\VniteGameCache.Persistence.csproj" />
-    <ProjectReference Include="..\VniteGameCache.Agent\VniteGameCache.Agent.csproj" />
+    <ProjectReference Include="..\VniteGameCache.Launching\VniteGameCache.Launching.csproj" />
   </ItemGroup>
 
   <ItemGroup>

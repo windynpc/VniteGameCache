@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using VniteGameCache.Contracts;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public sealed class AgentJsonLineClient(string? agentPath, string? dotnetPath, string? databasePath, StructuredLogger logger)
 {

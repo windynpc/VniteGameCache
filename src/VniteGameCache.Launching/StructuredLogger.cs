@@ -1,6 +1,6 @@
 using VniteGameCache.Contracts;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public sealed class StructuredLogger(string? configuredLogDirectory)
 {

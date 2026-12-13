@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 internal sealed record PreparationProgress(string Status, int? Percent = null, double? BytesPerSecond = null, TimeSpan? Remaining = null)
 {

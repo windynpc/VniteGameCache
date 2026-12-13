@@ -21,7 +21,8 @@ const REQUIRED_RUNTIME_FILES = [
   'VniteGameCache.Persistence.dll',
   'VniteGameCache.Caching.dll',
   'VniteGameCache.Indexing.dll',
-  'VniteGameCache.LibraryImport.dll'
+  'VniteGameCache.LibraryImport.dll',
+  'VniteGameCache.Launching.dll'
 ]
 
 function normalizeGuid(gameId) {

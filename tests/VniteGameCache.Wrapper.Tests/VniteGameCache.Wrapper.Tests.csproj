@@ -22,8 +22,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\VniteGameCache.Contracts\VniteGameCache.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\VniteGameCache.Launching\VniteGameCache.Launching.csproj" />
     <ProjectReference Include="..\..\src\VniteGameCache.Wrapper\VniteGameCache.Wrapper.csproj" />
-    <ProjectReference Include="..\..\src\VniteGameCache.Agent\VniteGameCache.Agent.csproj" />
+    <ProjectReference Include="..\..\src\VniteGameCache.Agent\VniteGameCache.Agent.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

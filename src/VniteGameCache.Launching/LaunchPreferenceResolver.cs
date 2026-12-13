@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using VniteGameCache.Contracts;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public sealed record LaunchProcessSpec(
     string FileName,

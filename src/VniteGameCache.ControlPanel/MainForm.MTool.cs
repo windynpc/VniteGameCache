@@ -187,7 +187,7 @@ internal sealed partial class MainForm
             }
 
             if (!File.Exists(inspectedExecutable)) return "主程序不可用";
-            var selected = new VniteGameCache.Wrapper.LaunchPreferenceResolver()
+            var selected = new VniteGameCache.Launching.LaunchPreferenceResolver()
                 .SelectPreferredTranslationExecutable(inspectedExecutable);
             if (Path.GetFullPath(selected).Equals(Path.GetFullPath(inspectedExecutable), StringComparison.OrdinalIgnoreCase))
                 return Path.GetFileName(inspectedExecutable).Equals("MTool_Game.exe", StringComparison.OrdinalIgnoreCase)

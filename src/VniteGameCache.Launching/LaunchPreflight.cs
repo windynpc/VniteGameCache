@@ -1,10 +1,9 @@
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
-using VniteGameCache.Wrapper;
 
-namespace VniteGameCache.ControlPanel;
+namespace VniteGameCache.Launching;
 
-internal static class LaunchPreflight
+public static class LaunchPreflight
 {
     public static string Describe(GameRecord game, VgcSettings settings)
     {

@@ -156,7 +156,7 @@ internal sealed partial class MainForm
         {
             var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
             var game = new GameRepository(factory).GetById(row.GameId);
-            var result = game is null ? "数据库中找不到该游戏，无法预检。" : LaunchPreflight.Describe(game, VgcSettingsStore.LoadRequired());
+            var result = game is null ? "数据库中找不到该游戏，无法预检。" : VniteGameCache.Launching.LaunchPreflight.Describe(game, VgcSettingsStore.LoadRequired());
             MessageBox.Show(this, result, $"启动前预检 - {row.Name}", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception error)

@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-namespace VniteGameCache.Wrapper;
+namespace VniteGameCache.Launching;
 
 public sealed class ProcessMonitor
 {
