@@ -110,10 +110,13 @@ public static class FileClassifier
     {
         var lower = relativePath.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
         if (!lower.EndsWith(".json", StringComparison.Ordinal)) return false;
-        return lower.StartsWith("data/", StringComparison.Ordinal) ||
-               lower.StartsWith("www/data/", StringComparison.Ordinal) ||
-               lower.Equals("package.json", StringComparison.Ordinal) ||
-               lower.Equals("www/package.json", StringComparison.Ordinal);
+        if (lower.StartsWith("www/", StringComparison.Ordinal)) lower = lower[4..];
+        if (lower == "package.json") return true;
+        if (!lower.StartsWith("data/", StringComparison.Ordinal)) return false;
+        var name = lower[5..^5];
+        return name is "system" or "mapinfos" or "actors" or "animations" or "armors" or "classes"
+            or "commonevents" or "enemies" or "items" or "skills" or "states" or "tilesets" or "troops" or "weapons"
+            || (name.StartsWith("map", StringComparison.Ordinal) && name.Length >= 6 && name[3..].All(char.IsAsciiDigit));
     }
 
     private static bool IsUnder(string lowerPath, string segment) =>

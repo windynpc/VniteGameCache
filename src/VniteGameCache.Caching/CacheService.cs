@@ -124,7 +124,7 @@ public sealed class CacheService(
                 try
                 {
                     store.MarkTask(taskId, TaskState.Verifying);
-                    verifier.Verify(plan, files, allowReadyMarkerShortcut: false);
+                    verifier.Verify(plan with { VerificationPolicy = VerificationPolicy.Full }, files, allowReadyMarkerShortcut: false);
                     verifier.WriteReadyMarker(plan);
                     var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));

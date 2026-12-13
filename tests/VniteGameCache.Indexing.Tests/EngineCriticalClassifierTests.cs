@@ -18,6 +18,7 @@ public sealed class EngineCriticalClassifierTests
     }
 
     [Theory]
+    [InlineData("data/save/slot.json")]
     [InlineData("config/settings.json")]
     [InlineData("settings.json")]
     [InlineData("ManualTransFile.json")]

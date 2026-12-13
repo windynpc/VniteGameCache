@@ -30,7 +30,7 @@ public sealed class CacheVerifier
             plan.VerificationPolicy == VerificationPolicy.Fast &&
             TryReadValidReadyMarker(plan))
         {
-            foreach (var critical in files.Where(file => FileClassifier.IsEngineCriticalDataFile(file.RelativePath)))
+            foreach (var critical in files.Where(file => (file.FileRole is not (FileRole.Save or FileRole.Excluded) && FileClassifier.IsEngineCriticalDataFile(file.RelativePath))))
             {
                 if (!VerifyFileEntry(plan, critical, verifyContentHash: false))
                 {
@@ -47,7 +47,7 @@ public sealed class CacheVerifier
 
         var requiredFiles = files
             .Where(file => file.FileRole is FileRole.Executable or FileRole.ImmutableGameData ||
-                           FileClassifier.IsEngineCriticalDataFile(file.RelativePath))
+                           (file.FileRole is not (FileRole.Save or FileRole.Excluded) && FileClassifier.IsEngineCriticalDataFile(file.RelativePath)))
             .ToList();
         var existingCount = 0;
         foreach (var file in requiredFiles)
@@ -90,10 +90,12 @@ public sealed class CacheVerifier
                     throw new CacheException(CacheResultStatus.VerificationFailed, "cache_file_hash_mismatch", $"Cache file hash mismatch: {file.RelativePath}");
                 }
             }
-            else if (!string.IsNullOrWhiteSpace(plan.SourceRoot))
+            else
             {
                 var sourceFile = Path.Combine(plan.SourceRoot, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(sourceFile))
+                if (string.IsNullOrWhiteSpace(plan.SourceRoot) || !File.Exists(sourceFile))
+                    throw new CacheException(CacheResultStatus.VerificationFailed, "cache_hash_baseline_missing", $"No trusted baseline: {file.RelativePath}");
+                else
                 {
                     var sourceHash = ComputeSha256(sourceFile);
                     if (!string.Equals(actualHash, sourceHash, StringComparison.OrdinalIgnoreCase))
