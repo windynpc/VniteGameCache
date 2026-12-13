@@ -4,11 +4,11 @@
 
 - Windows 10/11 x64
 - Vnite 4.x
-- .NET 8 Desktop Runtime x64
+- .NET 10 Desktop Runtime x64
 
 .NET 下载地址：
 
-https://dotnet.microsoft.com/download/dotnet/8.0
+https://dotnet.microsoft.com/download/dotnet/10.0
 
 ## 安装步骤
 

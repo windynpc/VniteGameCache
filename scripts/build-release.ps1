@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '0.2.10-beta.1',
+    [string]$Version = '',
     [string]$Configuration = 'Release',
     [string]$DotNetPath = 'dotnet',
     [string]$NpmPath = 'npm.cmd',
@@ -9,6 +9,13 @@
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$buildProps = Get-Content -LiteralPath (Join-Path $repoRoot 'Directory.Build.props') -Encoding UTF8
+    $Version = [string]$buildProps.Project.PropertyGroup.Version
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw '无法从 Directory.Build.props 读取 Version。'
+    }
+}
 $artifactRoot = Join-Path $repoRoot 'artifacts\release'
 $releaseRoot = Join-Path $repoRoot 'release'
 $packageName = "VniteGameCache-v$Version-win-x64"

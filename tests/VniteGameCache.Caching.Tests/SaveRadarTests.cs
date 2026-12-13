@@ -24,8 +24,8 @@ public sealed class SaveRadarTests : IDisposable
     public void Captures_changes_in_session_and_ignores_logs_temporary_files_and_old_changes()
     {
         var save = Directory.CreateDirectory(Path.Combine(root.FullName, "www", "save")).FullName;
-        var fixture = Assert.Single(SaveRadar.Roots(root.FullName, ["RPG Maker MV"], [], [])
-            .Where(item => item.Path == save));
+        var fixture = Assert.Single(SaveRadar.Roots(root.FullName, ["RPG Maker MV"], [], []),
+            item => item.Path == save);
         var now = DateTime.UtcNow;
         Write(save, "existing.rpgsave", "before", now.AddMinutes(-1));
         var baseline = SaveRadar.Scan(save, Timeout);

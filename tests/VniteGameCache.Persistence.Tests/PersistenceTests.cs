@@ -442,7 +442,7 @@ public sealed class PersistenceTests
         var candidates = new LaunchCandidateScanner().Scan(game).ToList();
 
         Assert.All(candidates, item => Assert.Equal(LaunchCandidateTestStatus.HardBlocked, item.LastTestStatus));
-        Assert.Empty(candidates.Where(item => item.IsPrimary));
+        Assert.DoesNotContain(candidates, item => item.IsPrimary);
     }
     private static SqliteConnectionFactory InitializedFactory()
     {

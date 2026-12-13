@@ -547,7 +547,7 @@ public sealed class WrapperTests
                     "VniteGameCache.Agent",
                     "bin",
                     configuration,
-                    "net8.0",
+                    "net10.0",
                     "VniteGameCache.Agent.dll");
                 if (File.Exists(candidate)) return candidate;
             }

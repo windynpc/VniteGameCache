@@ -3,11 +3,11 @@
 The release package includes dependencies distributed under their respective
 licenses:
 
-- Microsoft.Data.Sqlite 8.0.11 — MIT
-  - https://www.nuget.org/packages/Microsoft.Data.Sqlite/8.0.11
-- SQLitePCLRaw.bundle_e_sqlite3 2.1.6 and related SQLitePCLRaw components —
+- Microsoft.Data.Sqlite 10.0.16 — MIT
+  - https://www.nuget.org/packages/Microsoft.Data.Sqlite/10.0.16
+- SQLitePCLRaw.bundle_e_sqlite3 2.1.14 and related SQLitePCLRaw components —
   Apache-2.0
-  - https://www.nuget.org/packages/SQLitePCLRaw.bundle_e_sqlite3/2.1.6
+  - https://www.nuget.org/packages/SQLitePCLRaw.bundle_e_sqlite3/2.1.14
 - SQLite — public domain
   - https://www.sqlite.org/copyright.html
 

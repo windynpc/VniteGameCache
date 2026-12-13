@@ -180,7 +180,7 @@ internal sealed partial class MainForm
         lines.Add("本地构建输出与 dist/current（须先完成正式构建）：");
         foreach (var component in new[] { "Agent", "Wrapper", "ControlPanel" })
         {
-            var targetFramework = component == "ControlPanel" ? "net8.0-windows" : "net8.0";
+            var targetFramework = component is "ControlPanel" or "Wrapper" ? "net10.0-windows" : "net10.0";
             var fileName = $"VniteGameCache.{component}.dll";
             AddFileComparison(lines, component,
                 Path.Combine(_projectRoot, "src", $"VniteGameCache.{component}", "bin", "Release", targetFramework, fileName),

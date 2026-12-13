@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net462</TargetFramework><LangVersion>latest</LangVersion></PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="PlayniteSDK" Version="6.18.0" ExcludeAssets="runtime" />
-    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net462" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="PlayniteSDK" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net462" PrivateAssets="all" />
     <Reference Include="PresentationFramework" />
   </ItemGroup>
 </Project>

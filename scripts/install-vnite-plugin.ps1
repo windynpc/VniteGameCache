@@ -25,13 +25,13 @@ if ($missingFiles.Count -gt 0) {
 
 $dotnetCommand = Get-Command dotnet -ErrorAction SilentlyContinue
 if ($null -eq $dotnetCommand) {
-    Write-Warning '.NET 8 Desktop Runtime 未在 PATH 中找到。若程序无法启动，请安装 .NET 8 Desktop Runtime x64。'
+    Write-Warning '.NET 10 Desktop Runtime 未在 PATH 中找到。若程序无法启动，请安装 .NET 10 Desktop Runtime x64。'
 } else {
     $runtimes = & $dotnetCommand.Source --list-runtimes 2>$null
-    $hasNetCore = $runtimes -match '^Microsoft\.NETCore\.App 8\.'
-    $hasDesktop = $runtimes -match '^Microsoft\.WindowsDesktop\.App 8\.'
+    $hasNetCore = $runtimes -match '^Microsoft\.NETCore\.App 10\.'
+    $hasDesktop = $runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.'
     if (-not ($hasNetCore -and $hasDesktop)) {
-        Write-Warning '.NET 8 Desktop Runtime x64 不完整，ControlPanel 或 Wrapper 可能无法启动。'
+        Write-Warning '.NET 10 Desktop Runtime x64 不完整，ControlPanel 或 Wrapper 可能无法启动。'
     }
 }
 
