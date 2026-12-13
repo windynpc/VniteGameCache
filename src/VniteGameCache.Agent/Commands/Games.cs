@@ -18,6 +18,9 @@ public static partial class AgentProgram
         var factory = OpenFactory(args);
         var games = new GameRepository(factory);
         var existing = games.GetById(gameId) ?? games.GetByVniteGameId(gameId);
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(existing?.GameId ?? gameId);
+        if (lease == null) return 20;
+        existing = games.GetById(gameId) ?? games.GetByVniteGameId(gameId);
         var argumentsJson = string.IsNullOrWhiteSpace(originalScriptJson)
             ? existing?.ArgumentsJson ?? "[]"
             : CreateOriginalScriptArgumentsJson(originalScriptJson);
@@ -107,6 +110,8 @@ public static partial class AgentProgram
             return 0;
         }
 
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(record.GameId);
+        if (lease == null || record.CacheStatus == CacheStatus.Running) return 20;
         var activeQuarantine = new QuarantineRepository(factory).ListByGame(record.GameId)
             .Where(entry => entry.RestoredUtc is null && entry.DeletedUtc is null)
             .ToArray();

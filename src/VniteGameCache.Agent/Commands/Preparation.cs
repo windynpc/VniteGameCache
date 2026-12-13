@@ -56,6 +56,8 @@ public static partial class AgentProgram
             return 10;
         }
 
+        using var lease = RuntimeGameLock.TryAcquire(gameId);
+        if (lease == null) return 20;
         using var cancellation = new CancellationTokenSource();
         Console.CancelKeyPress += (_, eventArgs) =>
         {
