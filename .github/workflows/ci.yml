@@ -34,3 +34,65 @@ jobs:
         run: |
           npm test
           npm run build
+
+      - name: Build release package (including native launcher and Playnite)
+        shell: pwsh
+        run: ./scripts/build-release.ps1
+
+      - name: Verify release manifest and native launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageRoot = Get-ChildItem -LiteralPath 'artifacts/release' -Directory |
+            Where-Object { $_.Name -like 'VniteGameCache-v*-win-x64' } |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $packageRoot) { throw 'Release package directory not found.' }
+
+          $launcher = Get-Item -LiteralPath (Join-Path $packageRoot 'bin/VGC.Launcher.exe')
+          if ($launcher.Length -le 0 -or $launcher.Length -gt 150KB) {
+            throw "VGC.Launcher.exe size out of budget: $($launcher.Length) bytes"
+          }
+
+          $manifestPath = Join-Path $packageRoot 'SHA256SUMS.txt'
+          $lines = Get-Content -LiteralPath $manifestPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if ($lines.Count -lt 74) {
+            throw "Release manifest has fewer than 74 entries: $($lines.Count)"
+          }
+
+          $listed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($line in $lines) {
+            if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') {
+              throw "Malformed manifest line: $line"
+            }
+            $expectedHash = $Matches[1].ToUpperInvariant()
+            $rel = $Matches[2]
+            [void]$listed.Add($rel)
+            $full = Join-Path $packageRoot $rel
+            if (-not (Test-Path -LiteralPath $full)) {
+              throw "Manifest entry missing from package: $rel"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToUpperInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "Manifest checksum mismatch for $rel"
+            }
+          }
+
+          foreach ($required in @(
+            'bin/VGC.Launcher.exe',
+            'bin/VniteGameCache.Wrapper.exe',
+            'bin/VniteGameCache.Agent.exe',
+            'bin/VniteGameCache.ControlPanel.exe',
+            'bin/VniteGameCache.Launching.dll',
+            'plugin/index.js',
+            'plugin/per-game-wrapper-migration.js',
+            'playnite/VniteGameCache.Playnite.dll',
+            'scripts/install-vnite-plugin.ps1',
+            'scripts/install-playnite-plugin.ps1',
+            'scripts/upgrade-local.ps1'
+          )) {
+            if (-not $listed.Contains($required)) {
+              throw "Required release entry missing from manifest: $required"
+            }
+          }
+
+          Write-Host "CI manifest verified: $($lines.Count) entries, VGC.Launcher.exe = $($launcher.Length) bytes."

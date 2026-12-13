@@ -11,6 +11,8 @@ module.exports = {
   autoCleanupInterval: null,
   autoCleanupRunning: false,
   controlCommandInterval: null,
+  controlCommandWatcher: null,
+  controlCommandDebounce: null,
   savePathCommandRunning: false,
   eventSubscriptions: [],
   lifecycleSubscriptions: [],

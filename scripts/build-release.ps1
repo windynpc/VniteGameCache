@@ -171,6 +171,7 @@ try {
     }
     Copy-Item -LiteralPath 'src\VniteGameCache.Plugin\package.json' -Destination (Join-Path $pluginRoot 'manifest.json')
     Copy-Item -LiteralPath 'scripts\install-vnite-plugin.ps1' -Destination $scriptRoot
+    Copy-Item -LiteralPath 'scripts\upgrade-local.ps1' -Destination $scriptRoot
     Copy-Item -LiteralPath 'packaging\README.zh-CN.md' -Destination $packageRoot
     Copy-Item -LiteralPath 'LICENSE' -Destination $packageRoot
     Copy-Item -LiteralPath 'THIRD-PARTY-NOTICES.md' -Destination $packageRoot

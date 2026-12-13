@@ -22,19 +22,76 @@ const {
 } = require('./migration')
 const { appendVniteSavePath, probeVniteSaveCapability } = require('./saves')
 
+function triggerControlCommandsNow() {
+  runControlCommandRequest().catch(async (error) => {
+    await log('control_command_failed', { error: error.message })
+  })
+  runSavePathCommandRequest().catch(async (error) => {
+    await log('save_path_command_failed', { error: error.message })
+  })
+}
+
+function scheduleDebouncedControlCommands() {
+  if (pluginState.controlCommandDebounce) {
+    clearTimeout(pluginState.controlCommandDebounce)
+  }
+  pluginState.controlCommandDebounce = setTimeout(() => {
+    pluginState.controlCommandDebounce = null
+    triggerControlCommandsNow()
+  }, 120)
+  if (typeof pluginState.controlCommandDebounce.unref === 'function') {
+    pluginState.controlCommandDebounce.unref()
+  }
+}
+
 function scheduleControlCommands() {
-  if (pluginState.controlCommandInterval) {
+  if (pluginState.controlCommandInterval || pluginState.controlCommandWatcher) {
     return
   }
 
+  const commandsRoot = getCommandsRoot()
+  try {
+    fs.mkdirSync(commandsRoot, { recursive: true })
+    const watcher = fs.watch(commandsRoot, { persistent: false }, (_eventType, filename) => {
+      if (!filename || String(filename).endsWith('-request.json')) {
+        scheduleDebouncedControlCommands()
+      }
+    })
+    watcher.on('error', async (error) => {
+      try { watcher.close() } catch { /* ignore */ }
+      if (pluginState.controlCommandWatcher === watcher) {
+        pluginState.controlCommandWatcher = null
+      }
+      await log('control_command_watcher_failed', { error: error.message })
+    })
+    pluginState.controlCommandWatcher = watcher
+  } catch (error) {
+    log('control_command_watcher_init_failed', { error: error.message }).catch(() => {})
+  }
+
+  // Immediate catch-up for any request written before activation, plus 30s fallback polling.
+  scheduleDebouncedControlCommands()
   pluginState.controlCommandInterval = setInterval(() => {
-    runControlCommandRequest().catch(async (error) => {
-      await log('control_command_failed', { error: error.message })
-    })
-    runSavePathCommandRequest().catch(async (error) => {
-      await log('save_path_command_failed', { error: error.message })
-    })
-  }, 10_000)
+    triggerControlCommandsNow()
+  }, 30_000)
+  if (typeof pluginState.controlCommandInterval.unref === 'function') {
+    pluginState.controlCommandInterval.unref()
+  }
+}
+
+function stopControlCommands() {
+  if (pluginState.controlCommandDebounce) {
+    clearTimeout(pluginState.controlCommandDebounce)
+    pluginState.controlCommandDebounce = null
+  }
+  if (pluginState.controlCommandWatcher) {
+    try { pluginState.controlCommandWatcher.close() } catch { /* ignore */ }
+    pluginState.controlCommandWatcher = null
+  }
+  if (pluginState.controlCommandInterval) {
+    clearInterval(pluginState.controlCommandInterval)
+    pluginState.controlCommandInterval = null
+  }
 }
 
 async function runControlCommandRequest() {
@@ -320,4 +377,4 @@ async function runSavePathCommandRequest() {
   }
 }
 
-module.exports = { scheduleControlCommands }
+module.exports = { scheduleControlCommands, stopControlCommands }

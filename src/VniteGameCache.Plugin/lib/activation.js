@@ -43,7 +43,7 @@ const {
   scheduleAutoArchiveDiscovery,
   unregisterAutoAdoptEventAccelerators
 } = require('./automation')
-const { scheduleControlCommands } = require('./commands')
+const { scheduleControlCommands, stopControlCommands } = require('./commands')
 
 async function activate(api) {
   pluginState.apiRef = api
@@ -288,10 +288,7 @@ async function deactivate(api) {
     clearInterval(pluginState.autoCleanupInterval)
     pluginState.autoCleanupInterval = null
   }
-  if (pluginState.controlCommandInterval) {
-    clearInterval(pluginState.controlCommandInterval)
-    pluginState.controlCommandInterval = null
-  }
+  stopControlCommands()
   if (api && api.ipc && typeof api.ipc.removeHandler === 'function') {
     api.ipc.removeHandler('vgc:test-launch')
     api.ipc.removeHandler('vgc:get-last-result')
