@@ -147,7 +147,7 @@ public static class SqliteMaintenance
         }
     }
 
-    public static void RestoreAtomic(string backupPath, string targetDatabasePath)
+    public static void RestoreAtomic(string backupPath, string targetDatabasePath, Action? commitSettings = null, Action? rollbackSettings = null)
     {
         if (!File.Exists(backupPath))
         {
@@ -163,20 +163,28 @@ public static class SqliteMaintenance
             Directory.CreateDirectory(directory);
         }
 
-        var tempPath = $"{fullTarget}.{Guid.NewGuid():N}.restore.tmp";
+        using var lease = new FileStream(fullTarget + ".maintenance", FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        SqliteConnection.ClearAllPools();
+        using var source = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = backupPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        using var target = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = fullTarget, DefaultTimeout = 2, Pooling = false, Cache = SqliteCacheMode.Private }.ToString());
+        source.Open();
+        target.Open();
+        using var gate = target.CreateCommand();
+        // Keep the SQLite file lock across COMMIT and the backup API's own transaction.
+        gate.CommandText = "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;";
+        gate.ExecuteNonQuery();
         try
         {
-            File.Copy(backupPath, tempPath, overwrite: true);
-            SqliteConnection.ClearAllPools();
-            TryDeleteFile(fullTarget + "-wal");
-            TryDeleteFile(fullTarget + "-shm");
-            File.Move(tempPath, fullTarget, overwrite: true);
-            TryDeleteFile(fullTarget + "-wal");
-            TryDeleteFile(fullTarget + "-shm");
+            commitSettings?.Invoke();
+            source.BackupDatabase(target);
         }
-        finally
+        catch
         {
-            TryDeleteFile(tempPath);
+            rollbackSettings?.Invoke();
+            throw;
         }
     }
 
@@ -194,6 +202,16 @@ public static class SqliteMaintenance
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA integrity_check;";
         var result = command.ExecuteScalar()?.ToString();
+        if (result == "ok")
+        {
+            command.CommandText = """
+                SELECT max(schema_version) FROM migration_history
+                WHERE (SELECT count(*) FROM sqlite_master WHERE type='table'
+                    AND name IN ('games','launch_sessions','save_profiles','game_frontend_bindings','archive_sources'))=5;
+                """;
+            if (Convert.ToInt32(command.ExecuteScalar() is long version ? version : 0) != Schema.CurrentVersion)
+                throw new InvalidDataException("Expected VGC schema 6");
+        }
         if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
         {
             throw new PersistenceException("database_corrupt", $"Backup SQLite integrity_check failed: {result ?? "<null>"}");

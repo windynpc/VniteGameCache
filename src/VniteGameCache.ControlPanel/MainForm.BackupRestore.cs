@@ -156,12 +156,19 @@ internal sealed partial class MainForm
             try
             {
                 using var archive = ZipFile.OpenRead(dialog.FileName);
-                ExtractArchiveFile(archive, "data/vnite-game-cache.db", tempRestoreDb);
-                if (File.Exists(tempRestoreDb))
-                {
-                    SqliteMaintenance.RestoreAtomic(tempRestoreDb, databasePath);
-                }
-                ExtractArchiveFile(archive, "config/settings.json", Path.Combine(VgcSettingsStore.LocalAppDataRoot, "config", "settings.json"));
+                var database = archive.Entries.Single(e => e.FullName == "data/vnite-game-cache.db");
+                var config = archive.Entries.Single(e => e.FullName == "config/settings.json");
+                database.ExtractToFile(tempRestoreDb);
+                using var reader = new StreamReader(config.Open());
+                var json = reader.ReadToEnd();
+                using var parsed = System.Text.Json.JsonDocument.Parse(json);
+                if (parsed.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    throw new InvalidDataException("Invalid settings");
+                var path = VgcSettingsStore.LoadWithDiagnostics().SettingsPath;
+                var old = File.Exists(path) ? File.ReadAllText(path) : null;
+                SqliteMaintenance.RestoreAtomic(tempRestoreDb, databasePath,
+                    () => AtomicFile.WriteAllText(path, json),
+                    () => { if (old == null) File.Delete(path); else AtomicFile.WriteAllText(path, old); });
             }
             finally
             {

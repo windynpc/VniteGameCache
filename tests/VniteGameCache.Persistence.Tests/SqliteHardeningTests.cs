@@ -81,6 +81,11 @@ public sealed class SqliteHardeningTests : IDisposable
         games.Create(SampleGame("g-2", "After"));
         Assert.Equal(2, games.List().Count);
 
+        var rolledBack = false;
+        Assert.Throws<IOException>(() => SqliteMaintenance.RestoreAtomic(backupPath, dbPath,
+            () => throw new IOException("config failure"), () => rolledBack = true));
+        Assert.True(rolledBack);
+        Assert.Equal(2, games.List().Count);
         SqliteMaintenance.RestoreAtomic(backupPath, dbPath);
 
         Assert.False(File.Exists(dbPath + "-wal"));
