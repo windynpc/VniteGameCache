@@ -154,6 +154,7 @@ internal sealed partial class MainForm
         if (!string.IsNullOrWhiteSpace(row.SourceRoot)) AddMenuItem(
             string.IsNullOrWhiteSpace(row.ArchivePath) ? "打开游戏根目录" : "定位游戏压缩包", OpenSelectedSourceRoot);
         if (!string.IsNullOrWhiteSpace(row.CacheRoot)) AddMenuItem("打开游戏缓存目录", OpenSelectedCacheRoot);
+        if (!string.IsNullOrWhiteSpace(row.GameId)) AddMenuItem("刷新此游戏源状态", RefreshSelectedGameSourceStatus);
         if (!string.IsNullOrWhiteSpace(row.GameId)) AddMenuItem("重新扫描可翻译状态", RefreshSelectedTranslationStatus);
         if (!string.IsNullOrWhiteSpace(row.GameId)) AddMenuItem("导出复制诊断", ExportSelectedCopyDiagnostics);
 
@@ -207,7 +208,7 @@ internal sealed partial class MainForm
         AddMenuItem("清除接管属性", () => RequestClearTakeoverProperties(readopt: false, deletePluginRecord: false, dryRun: false));
         AddMenuItem("清除后重新检测", () => RequestClearTakeoverProperties(readopt: true, deletePluginRecord: false, dryRun: false));
         AddMenuItem("修改启动模式", ChangeSelectedLaunchMode);
-        var mtoolArtifact = DetectMToolArtifact(row.CacheRoot, ContentSourceRoot(row));
+        var mtoolArtifact = DetectMToolArtifact(row.CacheRoot, _sourcesProbed ? ContentSourceRoot(row) : "");
         if (mtoolArtifact?.Kind is "bat" or "exe")
         {
             AddMenuItem("打开 MTool/MCenter", OpenMToolCenter);

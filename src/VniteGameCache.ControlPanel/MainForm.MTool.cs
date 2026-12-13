@@ -103,12 +103,13 @@ internal sealed partial class MainForm
         OpenFileLocation(artifact.Path);
     }
 
-    private static string BuildMToolDetail(GameRow row)
+    private static string BuildMToolDetail(GameRow row, bool allowSourceProbe = true)
     {
         var settings = VgcSettingsStore.LoadWithDiagnostics().Settings;
         var defaultMode = VgcSettingsStore.ParseLaunchMode(settings.DefaultLaunchMode);
         var effectiveMode = row.LaunchMode == "跟随默认" ? defaultMode.ToString() : row.LaunchMode;
-        var templatePath = FindMToolTemplatePath(row.CacheRoot, ContentSourceRoot(row));
+        var probedSourceRoot = allowSourceProbe ? ContentSourceRoot(row) : "";
+        var templatePath = FindMToolTemplatePath(row.CacheRoot, probedSourceRoot);
         var template = templatePath is null ? null : TryReadMToolTemplate(templatePath);
         var executablePath = settings.MToolExecutablePath ?? "";
         var mtoolRoot = string.IsNullOrWhiteSpace(executablePath) ? "" : Path.GetDirectoryName(executablePath) ?? "";
@@ -118,8 +119,8 @@ internal sealed partial class MainForm
         var lines = new List<string>
         {
             $"有效启动模式：{effectiveMode}",
-            $"MTool 能力：{DescribeMToolCapability(row.CacheRoot, ContentSourceRoot(row))}",
-            $"翻译程序：{DescribeTranslationCapability(ContentSourceRoot(row), row.CacheRoot, row.ExecutablePath)}",
+            $"MTool 能力：{DescribeMToolCapability(row.CacheRoot, probedSourceRoot)}",
+            $"翻译程序：{DescribeTranslationCapabilityCore(ContentSourceRoot(row), row.CacheRoot, row.ExecutablePath, allowSourceProbe)}",
             $"MTool.exe：{(File.Exists(executablePath) ? executablePath : "未配置或不存在")}",
             $"启动模板：{(templatePath is null ? "未发现" : templatePath)}"
         };
@@ -168,13 +169,16 @@ internal sealed partial class MainForm
         return Directory.Exists(cacheRoot) || Directory.Exists(sourceRoot) ? "未发现" : "目录不可用";
     }
 
-    private static string DescribeTranslationCapability(string sourceRoot, string cacheRoot, string executablePath)
+    private static string DescribeTranslationCapability(string sourceRoot, string cacheRoot, string executablePath) =>
+        DescribeTranslationCapabilityCore(sourceRoot, cacheRoot, executablePath, allowSourceAccess: true);
+
+    private static string DescribeTranslationCapabilityCore(string sourceRoot, string cacheRoot, string executablePath, bool allowSourceAccess)
     {
         if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathRooted(executablePath)) return "主程序待确认";
         try
         {
             var sourceExecutable = Path.GetFullPath(executablePath);
-            var inspectedExecutable = sourceExecutable;
+            string? inspectedExecutable = null;
             if (!string.IsNullOrWhiteSpace(sourceRoot) && !string.IsNullOrWhiteSpace(cacheRoot))
             {
                 var relative = Path.GetRelativePath(Path.GetFullPath(sourceRoot), sourceExecutable);
@@ -184,6 +188,12 @@ internal sealed partial class MainForm
                     var cacheExecutable = Path.Combine(cacheRoot, relative);
                     if (File.Exists(cacheExecutable)) inspectedExecutable = cacheExecutable;
                 }
+            }
+
+            if (inspectedExecutable is null)
+            {
+                if (!allowSourceAccess) return "未缓存（按需探源）";
+                inspectedExecutable = sourceExecutable;
             }
 
             if (!File.Exists(inspectedExecutable)) return "主程序不可用";

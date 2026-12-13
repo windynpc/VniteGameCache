@@ -65,14 +65,14 @@ internal sealed partial class MainForm
             return;
         }
 
-        var recommended = BuildRecommendedActions(row);
+        var recommended = BuildRecommendedActions(row, _sourcesProbed);
         _detailsText.Text =
             $"游戏名称：{row.Name}\r\n" +
             $"管理状态：{row.ManagedStatus}\r\n" +
             $"接管状态：{row.AdoptStatus}\r\n" +
             $"管理意图：{TranslateManagementIntent(row.ManagementIntent)}\r\n" +
             $"缓存状态：{row.CacheStatus}\r\n" +
-            (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : DescribeArchiveSourceSummary(row) + "\r\n") +
+            (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : DescribeArchiveSourceSummary(row, _sourcesProbed) + "\r\n") +
             (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : $"压缩包准备耗时：{DescribeArchivePreparation(row.CacheRoot)}\r\n") +
             $"启动模式：{row.LaunchMode}\r\n" +
             $"启动状态：{row.LaunchStatus}\r\n" +
@@ -84,7 +84,7 @@ internal sealed partial class MainForm
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +
             $"最近游玩：{row.LastPlayed}\r\n" +
-            DescribeGameSpaceUsage(row) + "\r\n" +
+            DescribeGameSpaceUsage(row, _sourcesProbed) + "\r\n" +
             "\r\n身份\r\n" +
             $"Game ID：{row.GameId}\r\n" +
             $"Vnite ID：{row.VniteId}\r\n" +
@@ -100,7 +100,7 @@ internal sealed partial class MainForm
             $"状态扫描时间：{(_translationScanTimes.TryGetValue(row.GameId, out var scannedUtc) ? scannedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "未完成")}\r\n" +
             "提示：游戏目录变化后，此结果可能过期；右键可仅重新扫描这个游戏。\r\n" +
             "\r\nMTool\r\n" +
-            BuildMToolDetail(row) +
+            BuildMToolDetail(row, _sourcesProbed) +
             "\r\n\r\n建议操作\r\n" +
             string.Join("\r\n", recommended.Select(item => $"- {item}"));
     }
@@ -276,7 +276,7 @@ internal sealed partial class MainForm
         _ => intent.ToString()
     };
 
-    private static List<string> BuildRecommendedActions(GameRow row)
+    private static List<string> BuildRecommendedActions(GameRow row, bool allowSourceProbe = true)
     {
         var actions = new List<string>();
         if (row.Issue == "游戏压缩包不存在或不可访问")
@@ -290,7 +290,7 @@ internal sealed partial class MainForm
         if (!string.IsNullOrWhiteSpace(row.Issue)) actions.Add("先处理“问题”列，再启动。");
         if (row.CacheStatus is "" or "未缓存") actions.Add("点击“立即缓存”，确认缓存链路。");
         if (!string.IsNullOrWhiteSpace(row.CacheRoot)) actions.Add("右键可打开缓存目录或清除缓存。");
-        if (DetectMToolArtifact(row.CacheRoot, ContentSourceRoot(row))?.Kind == "bat" && row.LaunchMode != "MTool") actions.Add("检测到可解析的 MTool 模板；可右键“修改启动模式”设为 MTool 启动优先。");
+        if (DetectMToolArtifact(row.CacheRoot, allowSourceProbe ? ContentSourceRoot(row) : "")?.Kind == "bat" && row.LaunchMode != "MTool") actions.Add("检测到可解析的 MTool 模板；可右键“修改启动模式”设为 MTool 启动优先。");
         if (actions.Count == 0) actions.Add("状态正常，可从 Vnite 或控制台启动。");
         return actions;
     }

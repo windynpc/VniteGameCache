@@ -111,6 +111,7 @@ internal sealed partial class MainForm
             FlowDirection = FlowDirection.LeftToRight,
             AutoSize = true
         };
+        buttons.Controls.Add(CreateButton("刷新源状态", async (_, _) => await RefreshSourcesOnDemandAsync()));
         buttons.Controls.Add(CreateButton("启动", (_, _) => LaunchSelectedGame()));
         buttons.Controls.Add(CreateButton("诊断", (_, _) => DiagnoseSelectedGame()));
         buttons.Controls.Add(CreateButton("导出复制诊断", (_, _) => ExportSelectedCopyDiagnostics()));

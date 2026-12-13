@@ -11,8 +11,20 @@ internal sealed partial class MainForm
         AdoptDiagnostics? diagnostics,
         TakeoverResidueDiagnostics? residueDiagnostics,
         IReadOnlyDictionary<string, string> launchStates,
-        IReadOnlyDictionary<string, string> launchEvidence)
+        IReadOnlyDictionary<string, string> launchEvidence) =>
+        BuildRowsCore(games, archives, diagnostics, residueDiagnostics, launchStates, launchEvidence, probeSources: false, prober: null);
+
+    internal static List<GameRow> BuildRowsCore(
+        IReadOnlyCollection<GameRecord> games,
+        IReadOnlyDictionary<string, ArchiveSourceRecord> archives,
+        AdoptDiagnostics? diagnostics,
+        TakeoverResidueDiagnostics? residueDiagnostics,
+        IReadOnlyDictionary<string, string> launchStates,
+        IReadOnlyDictionary<string, string> launchEvidence,
+        bool probeSources,
+        SourceAvailabilityProber? prober)
     {
+        var activeProber = probeSources ? (prober ?? new SourceAvailabilityProber()) : null;
         var sourceRoots = new HashSet<string>(games.Select(game => Normalize(game.SourceRoot)), StringComparer.OrdinalIgnoreCase);
         var knownGameIds = new HashSet<string>(games.Select(game => game.GameId), StringComparer.OrdinalIgnoreCase);
         var knownVniteIds = new HashSet<string>(
@@ -32,19 +44,37 @@ internal sealed partial class MainForm
         var launcherPaths = Directory.Exists(launcherRoot)
             ? Directory.EnumerateFiles(launcherRoot, "*.lnk").ToArray()
             : [];
+        var thinLauncherRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers-v2");
 
         var rows = games.AsParallel().AsOrdered().WithDegreeOfParallelism(4)
             .Select(game =>
             {
                 archives.TryGetValue(game.GameId, out var archive);
-                var sourceExists = archive is null
-                    ? !string.IsNullOrWhiteSpace(game.SourceRoot) && Directory.Exists(game.SourceRoot)
-                    : File.Exists(archive.ArchivePath);
-                var executableExists = archive is not null ||
-                    !string.IsNullOrWhiteSpace(game.ExecutablePath) && File.Exists(game.ExecutablePath);
-                var managedIssue = archive is not null && !sourceExists
-                    ? "游戏压缩包不存在或不可访问"
-                    : DescribeManagedIssue(game, sourceExists, executableExists);
+                bool sourceExists;
+                bool executableExists;
+                bool rootUnreachable = false;
+                if (activeProber is null)
+                {
+                    sourceExists = archive is null
+                        ? !string.IsNullOrWhiteSpace(game.SourceRoot)
+                        : !string.IsNullOrWhiteSpace(archive.ArchivePath);
+                    executableExists = archive is not null || !string.IsNullOrWhiteSpace(game.ExecutablePath);
+                }
+                else
+                {
+                    var probe = archive is null
+                        ? activeProber.ProbeDirectorySource(game.SourceRoot, game.ExecutablePath)
+                        : activeProber.ProbeArchiveSource(archive.ArchivePath);
+                    rootUnreachable = !probe.RootReachable && !string.IsNullOrWhiteSpace(probe.RootKey);
+                    sourceExists = probe.SourceExists;
+                    executableExists = probe.ExecutableExists;
+                }
+
+                var managedIssue = rootUnreachable
+                    ? $"游戏源根目录不可达（{SourceAvailabilityProber.ExtractShareOrDriveRoot(archive?.ArchivePath ?? game.SourceRoot)}）"
+                    : archive is not null && !sourceExists
+                        ? "游戏压缩包不存在或不可访问"
+                        : DescribeManagedIssue(game, sourceExists, executableExists);
                 var diagnostic = archive is not null ? null :
                     (skippedByGameId.GetValueOrDefault(game.GameId)
                     ?? (!string.IsNullOrWhiteSpace(game.VniteGameId) ? skippedByGameId.GetValueOrDefault(game.VniteGameId) : null)
@@ -54,7 +84,11 @@ internal sealed partial class MainForm
                 var hasLaunchSource = sourceExists && executableExists;
                 var launcherShortcutPath = string.IsNullOrWhiteSpace(game.GameId) ? "" :
                     launcherPaths.FirstOrDefault(path => Path.GetFileName(path).Contains(game.GameId, StringComparison.OrdinalIgnoreCase)) ?? "";
-                var hasVerifiedVgcLauncher = !string.IsNullOrWhiteSpace(launcherShortcutPath) && File.Exists(launcherShortcutPath);
+                var thinCandidateId = !string.IsNullOrWhiteSpace(game.VniteGameId) ? game.VniteGameId : game.GameId;
+                var hasThinLauncher = !string.IsNullOrWhiteSpace(thinCandidateId) &&
+                    File.Exists(Path.Combine(thinLauncherRoot, thinCandidateId, "VGC.Launcher.exe"));
+                var hasVerifiedVgcLauncher = hasThinLauncher ||
+                    (!string.IsNullOrWhiteSpace(launcherShortcutPath) && File.Exists(launcherShortcutPath));
                 var standalone = string.IsNullOrWhiteSpace(game.VniteGameId);
                 if (!standalone && hasLaunchSource && diagnostic is null && !hasVerifiedVgcLauncher)
                 {
@@ -66,7 +100,7 @@ internal sealed partial class MainForm
                     ? (string.IsNullOrWhiteSpace(issue) ? "正常" : "需处理")
                     : "待接管";
                 var candidatePrograms = diagnostic is null
-                    ? (!hasLaunchSource ? FindCandidatePrograms(game.SourceRoot, game.DisplayName) : "")
+                    ? (probeSources && !rootUnreachable && !hasLaunchSource ? FindCandidatePrograms(game.SourceRoot, game.DisplayName) : "")
                     : string.Join("; ", diagnostic.Candidates.Take(5));
 
                 var launchState = launchStates.TryGetValue(game.GameId, out var stateText) ? stateText : "";

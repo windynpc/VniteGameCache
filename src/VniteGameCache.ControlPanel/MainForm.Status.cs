@@ -7,11 +7,14 @@ namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
 {
-    private void LoadStatus()
+    private void LoadStatus() => LoadStatus(probeSources: false);
+
+    private void LoadStatus(bool probeSources)
     {
         var loadWatch = Stopwatch.StartNew();
         try
         {
+            _sourcesProbed = probeSources;
             var settingsHealth = VgcSettingsStore.LoadWithDiagnostics();
             SetSettingsStatus(settingsHealth);
             var databaseOptions = new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath());
@@ -36,13 +39,20 @@ internal sealed partial class MainForm
             var runningCount = games.Count(game => game.CacheStatus == CacheStatus.Running);
             var failedCount = games.Count(game => game.CacheStatus == CacheStatus.Failed);
             var rowBuildStarted = loadWatch.ElapsedMilliseconds;
-            var rows = BuildRows(games, archives, diagnostics, residueDiagnostics, launchStates, launchEvidence);
+            var prober = probeSources ? new SourceAvailabilityProber() : null;
+            var rows = BuildRowsCore(games, archives, diagnostics, residueDiagnostics, launchStates, launchEvidence, probeSources, prober);
             var rowBuildMs = loadWatch.ElapsedMilliseconds - rowBuildStarted;
-            rows = rows.Select(row => row with
+            rows = rows.Select(row =>
             {
-                TranslationStatus = ArchiveAwaitingExtraction(row) ? "压缩包未解压：能力待检测" : string.IsNullOrWhiteSpace(row.GameId) ||
-                    (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))
-                    ? "无可扫描目录" : "扫描中"
+                var hasLocalCache = !string.IsNullOrWhiteSpace(row.CacheRoot) && Directory.Exists(row.CacheRoot);
+                var translationStatus = ArchiveAwaitingExtraction(row)
+                    ? "压缩包未解压：能力待检测"
+                    : string.IsNullOrWhiteSpace(row.GameId) || (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))
+                        ? "无可扫描目录"
+                        : !probeSources && !hasLocalCache
+                            ? "未缓存（按需探源）"
+                            : "扫描中";
+                return row with { TranslationStatus = translationStatus };
             }).ToList();
             _pluginStatus.Text = DescribePluginInstallation(_projectRoot, installedVersion);
             _databaseStatus.Text = $"{databaseOptions.DatabasePath}；游戏 {games.Count} 个；Schema {Schema.CurrentVersion}";
@@ -63,9 +73,12 @@ internal sealed partial class MainForm
             _allRows = rows;
             ApplyGameFilters();
             RefreshPlayerRows();
-            _databaseStatus.Text += $"；初始加载 {loadWatch.ElapsedMilliseconds} ms（数据库 {databaseReadMs}，游戏列表 {rowBuildMs}）";
+            var modeText = probeSources && prober is not null
+                ? $"已探源（可达根 {prober.GetRootSummary().ReachableRoots} / 不可达根 {prober.GetRootSummary().UnreachableRoots}）"
+                : "本地优先（未唤醒 NAS）";
+            _databaseStatus.Text += $"；初始加载 {loadWatch.ElapsedMilliseconds} ms（数据库 {databaseReadMs}，游戏列表 {rowBuildMs}，{modeText}）";
             _databaseStatus.Text += "；翻译扫描中";
-            StartTranslationStatusScan(rows);
+            StartTranslationStatusScan(rows, probeSources);
         }
         catch (Exception error)
         {
@@ -89,7 +102,86 @@ internal sealed partial class MainForm
         }
     }
 
-    private void StartTranslationStatusScan(IReadOnlyList<GameRow> rows)
+    private async Task RefreshSourcesOnDemandAsync()
+    {
+        _databaseStatus.Text = "正在按需探测源目录与 NAS 共享可达性…";
+        UseWaitCursor = true;
+        try
+        {
+            await Task.Run(() =>
+            {
+                // Run the probe pass on a background thread so UI stays responsive.
+                var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
+                new MigrationRunner(factory).Initialize();
+                var games = new GameRepository(factory).List();
+                var archives = new ArchiveSourceRepository(factory).List()
+                    .ToDictionary(source => source.GameId, StringComparer.OrdinalIgnoreCase);
+                var prober = new SourceAvailabilityProber();
+                foreach (var game in games)
+                {
+                    if (archives.TryGetValue(game.GameId, out var archive))
+                    {
+                        prober.ProbeArchiveSource(archive.ArchivePath);
+                    }
+                    else
+                    {
+                        prober.ProbeDirectorySource(game.SourceRoot, game.ExecutablePath);
+                    }
+                }
+            });
+            if (!IsDisposed)
+            {
+                LoadStatus(probeSources: true);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed)
+            {
+                MessageBox.Show(this, $"刷新源状态失败：{error.Message}", "刷新源状态", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        finally
+        {
+            if (!IsDisposed) UseWaitCursor = false;
+        }
+    }
+
+    private void RefreshSelectedGameSourceStatus()
+    {
+        if (GetSelectedRow() is not { } row || string.IsNullOrWhiteSpace(row.GameId)) return;
+        _ = Task.Run(() =>
+        {
+            var prober = new SourceAvailabilityProber();
+            var probe = string.IsNullOrWhiteSpace(row.ArchivePath)
+                ? prober.ProbeDirectorySource(row.SourceRoot, row.ExecutablePath)
+                : prober.ProbeArchiveSource(row.ArchivePath);
+            var issue = !probe.RootReachable && !string.IsNullOrWhiteSpace(probe.RootKey)
+                ? $"游戏源根目录不可达（{probe.RootKey}）"
+                : !probe.SourceExists
+                    ? (string.IsNullOrWhiteSpace(row.ArchivePath) ? "游戏本体目录不存在或不可访问" : "游戏压缩包不存在或不可访问")
+                    : !probe.ExecutableExists
+                        ? "真实启动程序不存在或不可访问"
+                        : "";
+            var translation = ArchiveAwaitingExtraction(row)
+                ? "压缩包未解压：能力待检测"
+                : probe.SourceExists || (!string.IsNullOrWhiteSpace(row.CacheRoot) && Directory.Exists(row.CacheRoot))
+                    ? $"MTool：{DescribeMToolCapability(row.CacheRoot, probe.SourceExists ? ContentSourceRoot(row) : "")}；翻译：{DescribeTranslationCapability(probe.SourceExists ? ContentSourceRoot(row) : "", row.CacheRoot, row.ExecutablePath)}"
+                    : "源目录不可访问";
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                _allRows = _allRows.Select(item => item.GameId == row.GameId
+                    ? item with { Issue = issue, TranslationStatus = translation }
+                    : item).ToList();
+                _translationScanTimes[row.GameId] = DateTimeOffset.UtcNow;
+                ApplyGameFilters();
+            });
+        });
+    }
+
+    private void StartTranslationStatusScan(IReadOnlyList<GameRow> rows, bool includeSourceRoot)
     {
         var version = Interlocked.Increment(ref _translationScanVersion);
         var scanStartedUtc = DateTimeOffset.UtcNow;
@@ -105,7 +197,10 @@ internal sealed partial class MainForm
                     if (version != Volatile.Read(ref _translationScanVersion)) return;
                     if (ArchiveAwaitingExtraction(row) || string.IsNullOrWhiteSpace(row.GameId) ||
                         (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))) return;
-                    capabilities[row.GameId] = $"MTool：{DescribeMToolCapability(row.CacheRoot, ContentSourceRoot(row))}；翻译：{DescribeTranslationCapability(ContentSourceRoot(row), row.CacheRoot, row.ExecutablePath)}";
+                    var hasLocalCache = !string.IsNullOrWhiteSpace(row.CacheRoot) && Directory.Exists(row.CacheRoot);
+                    if (!includeSourceRoot && !hasLocalCache) return;
+                    var scannedSourceRoot = includeSourceRoot ? ContentSourceRoot(row) : "";
+                    capabilities[row.GameId] = $"MTool：{DescribeMToolCapability(row.CacheRoot, scannedSourceRoot)}；翻译：{DescribeTranslationCapabilityCore(ContentSourceRoot(row), row.CacheRoot, row.ExecutablePath, allowSourceAccess: includeSourceRoot)}";
                 });
             }
             catch (Exception error)
