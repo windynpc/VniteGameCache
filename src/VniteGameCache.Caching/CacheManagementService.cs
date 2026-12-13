@@ -29,12 +29,15 @@ public sealed partial class CacheManagementService(
         "scripts"
     ];
 
-    public Task<CacheResult> QuickRefreshAsync(string gameId, CancellationToken cancellationToken = default) =>
-        new ArchiveSourceRepository(factory).GetByGameId(gameId) is not null
-            ? Task.FromResult(new CacheResult(CacheResultStatus.VerificationFailed, gameId, false,
-                "archive_refresh_requires_review", "Archive cache refresh requires a separate reviewed extraction.",
-                null, null, null, null))
-            : cacheService.PrepareCacheAsync(new CacheRequest(Guid.NewGuid(), gameId, ForceRefresh: true), cancellationToken);
+    public async Task<CacheResult> QuickRefreshAsync(string gameId, CancellationToken cancellationToken = default)
+    {
+        using var lease = RuntimeGameLock.TryAcquire(gameId);
+        if (lease == null || new ArchiveSourceRepository(factory).GetByGameId(gameId) is not null)
+            return new CacheResult(CacheResultStatus.VerificationFailed, gameId, false,
+                lease == null ? "game_running" : "archive_refresh_requires_review", "Cache unavailable for refresh.",
+                null, null, null, null);
+        return await cacheService.PrepareCacheAsync(new CacheRequest(Guid.NewGuid(), gameId, ForceRefresh: true), cancellationToken);
+    }
 
     public async Task<CacheClearResult> CleanRebuildAsync(string gameId, CancellationToken cancellationToken = default)
     {

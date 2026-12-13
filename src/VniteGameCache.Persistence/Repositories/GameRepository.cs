@@ -116,7 +116,7 @@ public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepos
         DateTimeOffset? lastPlayedUtc,
         bool? containsPossibleSaveData,
         bool? pendingManualSaveBackup,
-        DateTimeOffset updatedUtc)
+        DateTimeOffset updatedUtc, long? expectedRevision = null)
     {
         using var connection = factory.OpenConnection();
         using var command = connection.CreateCommand();
@@ -154,7 +154,9 @@ public sealed class GameRepository(SqliteConnectionFactory factory) : IGameRepos
             sets.Add("pending_manual_save_backup = $pending_manual_save_backup");
             command.Parameters.AddWithValue("$pending_manual_save_backup", pendingManualSaveBackup.Value ? 1 : 0);
         }
-        command.CommandText = $"UPDATE games SET {string.Join(", ", sets)} WHERE game_id = $game_id;";
+        command.Parameters.AddWithValue("$expected", (object?)expectedRevision ?? DBNull.Value);
+        command.CommandText = $"UPDATE games SET {string.Join(", ", sets)} WHERE game_id = $game_id " +
+            "AND (cache_status <> 'Running' OR $cache_status = 'Running') AND ($expected IS NULL OR source_revision = $expected);";
         if (command.ExecuteNonQuery() == 0) throw new PersistenceException("not_found", $"Game not found: {gameId}");
     }
 

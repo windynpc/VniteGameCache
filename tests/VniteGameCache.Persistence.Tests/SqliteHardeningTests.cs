@@ -12,6 +12,17 @@ public sealed class SqliteHardeningTests : IDisposable
         Directory.CreateDirectory(_root);
     }
 
+    [Fact]
+    public void CachePreparationCannotClobberRunning()
+    {
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(Path.Combine(_root,"race.db")));
+        new MigrationRunner(factory).Initialize();
+        var games = new GameRepository(factory);
+        games.Create(SampleGame("race","Test") with { CacheStatus = CacheStatus.Running });
+        Assert.Throws<PersistenceException>(() => games.UpdateCacheState("race",CacheStatus.Ready,null,null,null,null,null,null,DateTimeOffset.UtcNow));
+        Assert.Equal(CacheStatus.Running, games.GetById("race")!.CacheStatus);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

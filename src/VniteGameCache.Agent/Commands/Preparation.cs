@@ -122,8 +122,8 @@ public static partial class AgentProgram
 
         using var cancellation = new CancellationTokenSource();
         var interactive = args.Any(arg => arg.Equals("--cancel-stdin", StringComparison.OrdinalIgnoreCase));
-        using var gameLock = interactive ? RuntimeGameLock.TryAcquire(gameId) : null;
-        if (interactive && gameLock is null)
+        using var gameLock = RuntimeGameLock.TryAcquire(gameId);
+        if (gameLock is null)
         {
             await Console.Error.WriteLineAsync("Game is already in use.");
             return 20;
@@ -174,7 +174,7 @@ public static partial class AgentProgram
             await Console.Error.WriteLineAsync("Game is no longer managed.");
             return 20;
         }
-        if (interactive && game?.CacheStatus is CacheStatus.Running or CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying)
+        if (game?.CacheStatus is CacheStatus.Running or CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying)
         {
             await Console.Error.WriteLineAsync("Game cache is already in use.");
             return 20;
@@ -201,13 +201,13 @@ public static partial class AgentProgram
             new GameRepository(factory).UpdateCacheState(
                 game.GameId,
                 CacheStatus.Ready,
-                cacheRevision: null,
+                cacheRevision: game.SourceRevision,
                 cacheSizeBytes: archiveSource.ExpandedBytes,
-                lastCacheRefreshUtc: now,
+                lastCacheRefreshUtc: result.Status == CacheResultStatus.Success ? now : null,
                 lastPlayedUtc: null,
                 containsPossibleSaveData: null,
                 pendingManualSaveBackup: null,
-                updatedUtc: now);
+                updatedUtc: now, expectedRevision: game.SourceRevision);
         }
         var resultJsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
         resultJsonOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());

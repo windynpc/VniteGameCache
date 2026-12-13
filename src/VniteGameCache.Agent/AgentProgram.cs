@@ -296,7 +296,7 @@ public static partial class AgentProgram
                 gameRepository.UpdateCacheState(
                     latestGame.GameId,
                     archiveSource is null ? latestGame.CacheStatus : CacheStatus.Ready,
-                    cacheRevision: null,
+                    cacheRevision: archiveSource is null ? null : game.SourceRevision,
                     cacheSizeBytes: archiveSource is null ? null : archiveSource.ExpandedBytes,
                     lastCacheRefreshUtc: archiveSource is not null && cacheResult.Status == CacheResultStatus.Success ? now : null,
                     lastPlayedUtc: now,
