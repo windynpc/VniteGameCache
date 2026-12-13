@@ -56,7 +56,7 @@ internal sealed partial class MainForm
             _cachedCard.Text = $"已缓存\n{readyCount:N0} 个 / {ToMb(totalCacheBytes):N0} MB";
             _pendingCard.Text = $"待处理\n{rows.Count(row => row.ManagedStatus != "已接管" || !string.IsNullOrWhiteSpace(row.Issue)):N0} 个";
             _taskCard.Text = $"后台任务\n{runningCount:N0} 个运行";
-            _failedCard.Text = $"启动失败\n{rows.Count(row => row.LaunchStatus.Contains("失败", StringComparison.OrdinalIgnoreCase) || row.CacheStatus == "失败"):N0} 个";
+            _failedCard.Text = $"启动失败\n{rows.Count(row => row.LaunchExitStatus == SessionExitStatus.LaunchFailed || row.CacheStatus == "失败"):N0} 个";
             _skippedCard.Text = $"跳过/残留\n{(diagnostics?.Skipped.Count ?? 0) + (residueDiagnostics?.Residues.Count ?? 0):N0} 个";
             _translationScanTimes.Clear();
             _manualTranslationScans.Clear();

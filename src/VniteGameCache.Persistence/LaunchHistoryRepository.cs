@@ -1,9 +1,10 @@
 using System.Text.Json;
+using VniteGameCache.Contracts;
 
 namespace VniteGameCache.Persistence;
 
 public sealed record LaunchRecipe(string RelativePath, long Length, long WriteTicks, DateTimeOffset? CacheRefreshUtc, string ConfiguredEntry);
-public sealed record LaunchReceipt(string Line, string? Diagnostic, LaunchRecipe? Recipe);
+public sealed record LaunchReceipt(string Line, string? Diagnostic, LaunchRecipe? Recipe, SessionExitStatus ExitStatus = SessionExitStatus.Unknown);
 
 public sealed class LaunchHistoryRepository(SqliteConnectionFactory factory)
 {
@@ -36,14 +37,22 @@ public sealed class LaunchHistoryRepository(SqliteConnectionFactory factory)
         command.Parameters.AddWithValue("$mode", (object?)mode ?? DBNull.Value);
         command.Parameters.AddWithValue("$recipe", recipeOnly ? 1 : 0);
         using var reader = command.ExecuteReader();
-        return reader.Read() && JsonSerializer.Deserialize<LaunchReceipt>(reader.GetString(1)) is { } receipt
-            ? (reader.GetString(0), reader.GetBoolean(2) && receipt.Line.Contains(WaitingForExit, StringComparison.Ordinal)
-                ? receipt with
-                {
-                    Line = receipt.Line.Replace(WaitingForExit, " → 会话已结束", StringComparison.Ordinal),
-                    Diagnostic = receipt.Diagnostic ?? "Wrapper 未记录正常退出结果"
-                }
-                : receipt) : null;
+        if (!reader.Read() || JsonSerializer.Deserialize<LaunchReceipt>(reader.GetString(1)) is not { } receipt)
+            return null;
+        var modeValue = reader.GetString(0);
+        var completedWithoutExit = reader.GetBoolean(2);
+        var wasWaiting = receipt.ExitStatus == SessionExitStatus.Running ||
+            (receipt.ExitStatus == SessionExitStatus.Unknown && receipt.Line.Contains(WaitingForExit, StringComparison.Ordinal));
+        if (completedWithoutExit && wasWaiting)
+        {
+            receipt = receipt with
+            {
+                Line = receipt.Line.Replace(WaitingForExit, " → 会话已结束", StringComparison.Ordinal),
+                Diagnostic = receipt.Diagnostic ?? "Wrapper 未记录正常退出结果",
+                ExitStatus = SessionExitStatus.Unknown
+            };
+        }
+        return (modeValue, receipt);
     }
 
     public void Record(string gameId, Guid requestId, DateTimeOffset started, string? mode, int? exitCode,

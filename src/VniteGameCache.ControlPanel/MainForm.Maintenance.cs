@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 
+using VniteGameCache.Contracts;
+
 namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
@@ -67,16 +69,6 @@ internal sealed partial class MainForm
         }
     }
 
-    private static void WriteAllTextAtomic(string path, string content)
-    {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var tempPath = Path.Combine(directory ?? ".", $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        File.WriteAllText(tempPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tempPath, path, overwrite: true);
-    }
+    private static void WriteAllTextAtomic(string path, string content) =>
+        AtomicFile.WriteAllText(path, content);
 }

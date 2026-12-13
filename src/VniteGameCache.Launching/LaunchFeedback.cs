@@ -11,6 +11,7 @@ internal sealed class LaunchFeedback
     public ResolvedLaunchPlan? Plan { get; set; }
     public LaunchRecipe? Recipe { get; set; }
     public bool AlreadyRunning { get; set; }
+    public bool UserStopped { get; set; }
 
     public bool Downgraded => Plan is not null && PreferredMode != Plan.Mode;
 
@@ -32,18 +33,27 @@ internal sealed class LaunchFeedback
         {
             route = "降级为" + route;
         }
-        var line = result is null ? cache + route + " → 等待退出"
-            : result.ExitCode == (int)WrapperExitCode.Cancelled
-            ? cache + (Plan is null ? "缓存准备已取消" : "启动会话已取消")
-            : AlreadyRunning ? "游戏已在运行，已忽略重复启动"
-            : result.Success ? cache + route + " → 游戏已退出"
-            : cache + (Downgraded ? route + " → " : "") + "启动失败";
+        var exitStatus = result is null ? SessionExitStatus.Running
+            : result.ExitCode == (int)WrapperExitCode.Cancelled ? SessionExitStatus.Cancelled
+            : AlreadyRunning ? SessionExitStatus.DuplicateIgnored
+            : UserStopped ? SessionExitStatus.UserStopped
+            : result.Success ? SessionExitStatus.NormalExit
+            : SessionExitStatus.LaunchFailed;
+        var line = exitStatus switch
+        {
+            SessionExitStatus.Running => cache + route + " → 等待退出",
+            SessionExitStatus.Cancelled => cache + (Plan is null ? "缓存准备已取消" : "启动会话已取消"),
+            SessionExitStatus.DuplicateIgnored => "游戏已在运行，已忽略重复启动",
+            SessionExitStatus.UserStopped => cache + route + " → 已停止并恢复 Ready",
+            SessionExitStatus.NormalExit => cache + route + " → 游戏已退出",
+            _ => cache + (Downgraded ? route + " → " : "") + "启动失败"
+        };
         if (TranslationNotice is not null) line += " → " + TranslationNotice;
         var failure = result?.ExitCode == (int)WrapperExitCode.Cancelled ? null : result?.Error?.Message;
         var diagnostic = string.Join("；", new[] { Downgraded ? Plan?.Message : null, failure }
             .OfType<string>().Select(value => string.Join(" ", value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))));
         return new LaunchReceipt(line, diagnostic.Length == 0 ? null : diagnostic,
-            result?.Success == true && !Downgraded && !AlreadyRunning ? Recipe : null);
+            result?.Success == true && !Downgraded && !AlreadyRunning ? Recipe : null, exitStatus);
     }
 }
 

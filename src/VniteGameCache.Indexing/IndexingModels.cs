@@ -12,11 +12,7 @@ public sealed record IndexingOptions(
     IReadOnlySet<string>? IncludeSuggestedExcludePatterns = null,
     bool FollowReparsePoints = false)
 {
-    public static IndexingOptions Default()
-    {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VniteGameCache", "manifests");
-        return new IndexingOptions(root);
-    }
+    public static IndexingOptions Default() => new(VniteGameCache.Contracts.VgcPaths.ManifestsRoot);
 }
 
 public sealed record IndexingProgress(

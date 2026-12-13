@@ -230,7 +230,11 @@ public static partial class WrapperRunner
                 observedProcessIds = await MonitorGameAsync(process, request, launchPlan, options, workingDirectory,
                     processStarted, processJob, cancellationToken, () => gameObserved = true, () =>
                     {
-                        if (!stopped && signal?.WaitOne(0) == true) stopped = processJob!.Stop();
+                        if (!stopped && signal?.WaitOne(0) == true)
+                        {
+                            stopped = processJob!.Stop();
+                            if (stopped) feedback.UserStopped = true;
+                        }
                     });
                 processEnded = DateTimeOffset.UtcNow;
             }

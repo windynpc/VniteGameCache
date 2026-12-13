@@ -4,10 +4,9 @@ namespace VniteGameCache.Launching;
 
 public sealed class StructuredLogger(string? configuredLogDirectory)
 {
-    private readonly string _logDirectory = configuredLogDirectory
-        ?? Path.Combine(
-            Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot,
-            "logs");
+    private readonly string _logDirectory = string.IsNullOrWhiteSpace(configuredLogDirectory)
+        ? VgcSettingsStore.ResolveLogRoot()
+        : configuredLogDirectory;
 
     public async Task WriteAsync(
         LaunchRequest request,

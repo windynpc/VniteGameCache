@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using VniteGameCache.Contracts;
+
 namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
@@ -49,13 +51,7 @@ internal sealed partial class MainForm
         var result = Path.Combine(_commandsRoot, "restore-plan-result.json");
         var id = Guid.NewGuid().ToString("N");
         if (File.Exists(path)) throw new IOException("已有请求待处理，请确认 Vnite 插件已启动。");
-        var temp = path + "." + id;
-        try
-        {
-            File.WriteAllText(temp, JsonSerializer.Serialize(new { request_id = id, requested_utc = DateTimeOffset.UtcNow, action, direction, token }));
-            File.Move(temp, path);
-        }
-        finally { File.Delete(temp); }
+        AtomicFile.WriteJson(path, new { request_id = id, requested_utc = DateTimeOffset.UtcNow, action, direction, token });
         for (var i = 0; i < 240 && !IsDisposed; i++)
         {
             await Task.Delay(500);

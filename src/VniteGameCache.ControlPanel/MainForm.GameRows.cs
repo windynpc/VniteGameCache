@@ -69,8 +69,19 @@ internal sealed partial class MainForm
                     ? (!hasLaunchSource ? FindCandidatePrograms(game.SourceRoot, game.DisplayName) : "")
                     : string.Join("; ", diagnostic.Candidates.Take(5));
 
+                var launchState = launchStates.TryGetValue(game.GameId, out var stateText) ? stateText : "";
+                var launchExitStatus = game.CacheStatus == CacheStatus.Running
+                    ? SessionExitStatus.Running
+                    : launchState switch
+                    {
+                        "启动失败" or "Agent 拒绝" or "缓存启动程序缺失" => SessionExitStatus.LaunchFailed,
+                        "游戏进程已启动（画面待确认）" or "已在运行，忽略重复启动" => SessionExitStatus.Running,
+                        "监控已结束，派生进程待验证" or "已交给游戏进程" => SessionExitStatus.NormalExit,
+                        _ => SessionExitStatus.Unknown
+                    };
+
                 return new GameRow(
-                    ResolveStatusIcon(game, launchStates.TryGetValue(game.GameId, out var launchStateForIcon) ? launchStateForIcon : "", managedIssue),
+                    ResolveStatusIcon(game, launchState, managedIssue),
                     game.DisplayName,
                     game.GameId,
                     game.VniteGameId ?? "",
@@ -78,7 +89,7 @@ internal sealed partial class MainForm
                     managedStatus,
                     adoptStatus,
                     archive is null ? TranslateCacheStatus(game.CacheStatus) : DescribeArchiveCacheStatus(game),
-                    launchStates.TryGetValue(game.GameId, out var launchState) ? launchState : "",
+                    launchState,
                     issue,
                     TranslateLaunchModeOverride(game.LaunchModeOverride),
                     ToMb(game.CacheSizeBytes),
@@ -90,7 +101,8 @@ internal sealed partial class MainForm
                     candidatePrograms,
                     "检测中",
                     launchEvidence.GetValueOrDefault(game.GameId, archive is null ? "暂无真实启动记录" : "已导入，尚无真实启动记录"),
-                    archive?.ArchivePath ?? "");
+                    archive?.ArchivePath ?? "",
+                    launchExitStatus);
             })
             .ToList();
 

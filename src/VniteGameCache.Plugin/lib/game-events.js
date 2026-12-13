@@ -34,9 +34,15 @@ async function resizePreparationCover(original) {
   const { app } = require('electron')
   const appRequire = createRequire(path.join(app.getAppPath(), 'package.json'))
   const sharp = appRequire('sharp')
-  return sharp(original, { limitInputPixels: 16 * 1024 * 1024 })
+  const png = await sharp(original, { limitInputPixels: 16 * 1024 * 1024 })
     .resize(144, 192, { fit: 'inside', withoutEnlargement: true })
-    .png().toBuffer()
+    .png({ compressionLevel: 9, palette: true })
+    .toBuffer()
+  if (png.length <= 256 * 1024) return png
+  return sharp(original, { limitInputPixels: 16 * 1024 * 1024 })
+    .resize(96, 128, { fit: 'inside', withoutEnlargement: true })
+    .png({ compressionLevel: 9, palette: true })
+    .toBuffer()
 }
 
 async function cachePreparationCover(api, gameId, resize = resizePreparationCover) {

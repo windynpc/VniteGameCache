@@ -4,14 +4,7 @@ namespace VniteGameCache.Persistence;
 
 public sealed record DatabaseOptions(string DatabasePath, int BusyTimeoutMilliseconds = 5000, bool ReadOnly = false)
 {
-    public static DatabaseOptions Default()
-    {
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "VniteGameCache",
-            "data");
-        return new DatabaseOptions(Path.Combine(root, "vnite-game-cache.db"));
-    }
+    public static DatabaseOptions Default() => new(VniteGameCache.Contracts.VgcPaths.DatabasePath);
 }
 
 public sealed class SqliteConnectionFactory(DatabaseOptions options)

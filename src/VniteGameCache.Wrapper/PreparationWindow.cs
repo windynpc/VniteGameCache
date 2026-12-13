@@ -30,17 +30,69 @@ internal sealed record PreparationArtwork(string Title, byte[]? Cover)
         byte[]? cover = null;
         if (Path.IsPathFullyQualified(frontendCover ?? ""))
         {
-            try
-            {
-                var info = new FileInfo(frontendCover!);
-                if (info.Exists && info.Length is > 0 and <= 262144 &&
-                    (info.Attributes & FileAttributes.ReparsePoint) == 0)
-                    cover = File.ReadAllBytes(info.FullName);
-            }
-            catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException) { }
+            cover = LoadAndScaleCover(frontendCover!);
         }
         if (!string.IsNullOrWhiteSpace(frontendTitle)) title = frontendTitle;
         return new PreparationArtwork(title, cover ?? source.Read(coverId) ?? (coverId != request.GameId ? source.Read(request.GameId) : null));
+    }
+
+    internal static byte[]? LoadAndScaleCover(string path, int maxWidth = 144, int maxHeight = 192)
+    {
+        const long MaxInputBytes = 8 * 1024 * 1024;
+        const int DirectPassLimitBytes = 262144;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length is <= 0 or > MaxInputBytes ||
+                (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return null;
+            }
+
+            var raw = File.ReadAllBytes(info.FullName);
+            if (raw.Length <= DirectPassLimitBytes)
+            {
+                return raw;
+            }
+
+            return ScaleImageBytesInMemory(raw, maxWidth, maxHeight);
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
+        {
+            return null;
+        }
+    }
+
+    internal static byte[]? ScaleImageBytesInMemory(byte[] rawBytes, int maxWidth = 144, int maxHeight = 192)
+    {
+        try
+        {
+            using var input = new MemoryStream(rawBytes, writable: false);
+            using var image = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: false);
+            if (image.Width <= 0 || image.Height <= 0) return null;
+
+            var ratio = Math.Min((double)maxWidth / image.Width, (double)maxHeight / image.Height);
+            ratio = Math.Min(1.0, ratio);
+            var targetWidth = Math.Max(1, (int)Math.Round(image.Width * ratio));
+            var targetHeight = Math.Max(1, (int)Math.Round(image.Height * ratio));
+
+            using var scaled = new Bitmap(targetWidth, targetHeight);
+            using (var graphics = Graphics.FromImage(scaled))
+            {
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                graphics.DrawImage(image, 0, 0, targetWidth, targetHeight);
+            }
+
+            using var output = new MemoryStream();
+            scaled.Save(output, System.Drawing.Imaging.ImageFormat.Png);
+            return output.ToArray();
+        }
+        catch (Exception error) when (error is ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
+        {
+            return null;
+        }
     }
 }
 
@@ -59,12 +111,9 @@ internal sealed class FileCoverSource(string coverRoot) : IGameCoverSource
             try
             {
                 var path = Path.Combine(coverRoot, $"{gameId:D}.png");
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length is > 0 and <= 262144 &&
-                    (info.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                    (File.GetAttributes(coverRoot) & FileAttributes.ReparsePoint) == 0)
+                if (Directory.Exists(coverRoot) && (File.GetAttributes(coverRoot) & FileAttributes.ReparsePoint) == 0)
                 {
-                    cover = File.ReadAllBytes(path);
+                    cover = PreparationArtwork.LoadAndScaleCover(path);
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }

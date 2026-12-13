@@ -125,9 +125,7 @@ public sealed class CacheVerifier
             FullPrepareDurationMs = fullPrepareDurationMs
         };
         var markerPath = Path.Combine(plan.CacheRoot, ReadyMarkerFileName);
-        var tempPath = $"{markerPath}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tempPath, JsonSerializer.Serialize(marker, JsonOptions));
-        File.Move(tempPath, markerPath, overwrite: true);
+        VniteGameCache.Contracts.AtomicFile.WriteJson(markerPath, marker, JsonOptions);
     }
 
     private static bool TryReadValidReadyMarker(CopyPlan plan)

@@ -74,10 +74,12 @@ public sealed class WrapperRuntimeRepository(SqliteConnectionFactory factory)
                 agent_result_json = CASE
                     WHEN $external = 0 OR exit_code IS NOT NULL OR NOT json_valid(agent_result_json)
                         THEN agent_result_json
-                    WHEN json_type(agent_result_json, '$.launchReceipt.Line') = 'text'
-                      AND instr(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting) > 0
-                        THEN json_set(agent_result_json, '$.launchReceipt.Line',
-                            replace(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting, $stopped))
+                    WHEN json_extract(agent_result_json, '$.launchReceipt.ExitStatus') = 'Running'
+                      OR (json_type(agent_result_json, '$.launchReceipt.Line') = 'text'
+                          AND instr(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting) > 0)
+                        THEN json_set(agent_result_json,
+                            '$.launchReceipt.ExitStatus', 'ExternallyStopped',
+                            '$.launchReceipt.Line', replace(json_extract(agent_result_json, '$.launchReceipt.Line'), $waiting, $stopped))
                     ELSE agent_result_json
                 END
             WHERE launch_session_id = $session;

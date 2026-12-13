@@ -36,13 +36,13 @@ internal sealed partial class MainForm
 
     private static IEnumerable<GameRow> ApplyViewFilter(IEnumerable<GameRow> rows, string view) => view switch
     {
-        "需要处理" => rows.Where(row => row.ManagedStatus != "已接管" || !string.IsNullOrWhiteSpace(row.Issue) || row.LaunchStatus.Contains("失败", StringComparison.OrdinalIgnoreCase)),
+        "需要处理" => rows.Where(row => row.ManagedStatus != "已接管" || !string.IsNullOrWhiteSpace(row.Issue) || row.LaunchExitStatus == SessionExitStatus.LaunchFailed),
         "接管残留" => rows.Where(row => row.AdoptStatus.Contains("接管残留", StringComparison.OrdinalIgnoreCase) || row.Issue.Contains("接管残留", StringComparison.OrdinalIgnoreCase)),
         "未接管" => rows.Where(row => row.ManagedStatus != "已接管"),
         "待接管" => rows.Where(row => row.AdoptStatus.Contains("待", StringComparison.OrdinalIgnoreCase) || row.AdoptStatus.Contains("需", StringComparison.OrdinalIgnoreCase)),
         "未缓存" => rows.Where(row => row.CacheStatus is "" or "未缓存"),
         "已缓存" => rows.Where(row => row.CacheStatus == "已缓存"),
-        "启动失败" => rows.Where(row => row.LaunchStatus.Contains("失败", StringComparison.OrdinalIgnoreCase) || row.CacheStatus == "失败"),
+        "启动失败" => rows.Where(row => row.LaunchExitStatus == SessionExitStatus.LaunchFailed || row.CacheStatus == "失败"),
         "目录失效" => rows.Where(row => row.Issue.Contains("目录", StringComparison.CurrentCultureIgnoreCase) || row.Issue.Contains("不存在", StringComparison.CurrentCultureIgnoreCase)),
         "重复记录" => rows.GroupBy(row => Normalize(string.IsNullOrWhiteSpace(row.ArchivePath) ? row.SourceRoot : row.ArchivePath), StringComparer.OrdinalIgnoreCase).Where(group => !string.IsNullOrWhiteSpace(group.Key) && group.Count() > 1).SelectMany(group => group),
         "已忽略" => rows.Where(row => row.ManagementIntent == ManagementIntent.Ignored),

@@ -84,10 +84,10 @@ public static class VgcSettingsStore
     };
 
     public static string DefaultSettingsPath =>
-        Path.Combine(LocalAppDataRoot, "config", "settings.json");
+        VgcPaths.SettingsPath;
 
     public static string LocalAppDataRoot =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VniteGameCache");
+        VgcPaths.DataRoot;
 
     public static VgcSettings Load() => LoadWithDiagnostics().Settings;
 

@@ -119,7 +119,8 @@ internal sealed partial class MainForm
         string CandidatePrograms,
         string TranslationStatus = "",
         string LaunchEvidence = "",
-        string ArchivePath = "");
+        string ArchivePath = "",
+        [property: System.ComponentModel.Browsable(false)] SessionExitStatus LaunchExitStatus = SessionExitStatus.Unknown);
 
     private sealed record AdoptDiagnostics(
         string Status,

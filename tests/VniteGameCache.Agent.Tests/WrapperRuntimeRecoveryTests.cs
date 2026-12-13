@@ -47,7 +47,11 @@ public sealed class WrapperRuntimeRecoveryTests : IDisposable
         Assert.True(WrapperRuntimeRecovery.TryRecover(sessions, replacement, _ => WrapperProcessState.Stopped));
         Assert.False(WrapperRuntimeRecovery.TryRecover(sessions, replacement, _ => WrapperProcessState.Stopped));
         Assert.Equal(CacheStatus.Ready, games.GetById("game")!.CacheStatus);
-        var final = pending with { Line = "SSD 缓存命中 → 降级为直接启动 → 已停止并恢复 Ready → 译文已恢复" };
+        var final = pending with
+        {
+            Line = "SSD 缓存命中 → 降级为直接启动 → 已停止并恢复 Ready → 译文已恢复",
+            ExitStatus = VniteGameCache.Contracts.SessionExitStatus.ExternallyStopped
+        };
         Assert.Equal(final, readable.GetLaunchReceipt("game"));
         using var connection = factory.OpenConnection();
         using var command = connection.CreateCommand();

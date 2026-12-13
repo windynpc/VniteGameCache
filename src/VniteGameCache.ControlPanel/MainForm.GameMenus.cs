@@ -1,5 +1,7 @@
 using VniteGameCache.Persistence;
 
+using VniteGameCache.Contracts;
+
 namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
@@ -116,8 +118,7 @@ internal sealed partial class MainForm
 
     private static bool IsRowRunning(GameRow row) =>
         row.CacheStatus == "运行中" ||
-        row.LaunchStatus.Contains("running", StringComparison.OrdinalIgnoreCase) ||
-        row.LaunchStatus.Contains("运行", StringComparison.OrdinalIgnoreCase);
+        row.LaunchExitStatus == SessionExitStatus.Running;
 
     private static bool CanClearCache(GameRow row) =>
         !string.IsNullOrWhiteSpace(row.CacheRoot) || row.CacheStatus is "已缓存" or "失败" or "需刷新" or "不完整";
