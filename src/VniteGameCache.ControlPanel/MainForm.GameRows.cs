@@ -1,3 +1,4 @@
+using VniteGameCache.Caching;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
@@ -46,6 +47,8 @@ internal sealed partial class MainForm
             : [];
         var thinLauncherRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers-v2");
         var globalDefaultLaunchPolicy = VgcSettingsStore.Load().DefaultLaunchPolicy;
+        var pinNow = DateTimeOffset.UtcNow;
+        var activePinExpirations = PinRetentionStore.ReadActiveExpirations(pinNow);
 
         var rows = games.AsParallel().AsOrdered().WithDegreeOfParallelism(4)
             .Select(game =>
@@ -138,7 +141,7 @@ internal sealed partial class MainForm
                     archive?.ArchivePath ?? "",
                     launchExitStatus,
                     FormatEffectiveLaunchPolicyBadge(game.LaunchPolicy, globalDefaultLaunchPolicy),
-                    game.IsPinned ? "永久固定" : "");
+                    PinRetentionStore.GetStatus(game, pinNow, activePinExpirations).DisplayLabel);
             })
             .ToList();
 

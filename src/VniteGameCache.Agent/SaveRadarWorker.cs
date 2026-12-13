@@ -66,14 +66,23 @@ internal static class SaveRadarWorker
                 else skipped = true;
             }
             var diagnostic = skipped ? "部分路径无法安全读取或超出扫描上限" : null;
-            try { diagnostic = await SnapshotAsync(internalId, game, factory, started, ended) ?? diagnostic; }
+            string? snapshotStatus = null;
+            try
+            {
+                var snapshotOutcome = await SnapshotAsync(internalId, game, factory, started, ended);
+                diagnostic = snapshotOutcome.Diagnostic ?? diagnostic;
+                snapshotStatus = snapshotOutcome.SnapshotStatus;
+            }
             catch (Exception error) when (IsFileError(error) || error is PersistenceException or Microsoft.Data.Sqlite.SqliteException)
             {
                 diagnostic = $"自动快照已跳过（{error.GetType().Name}）";
+                snapshotStatus = $"skipped:{error.GetType().Name}";
             }
             SaveRadar.Write(resultPath, new RadarResult(DateTimeOffset.UtcNow,
                 candidates.OrderByDescending(candidate => candidate.EngineMatch).ThenByDescending(candidate => candidate.ModifiedUtc)
-                    .DistinctBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase).Take(15).ToArray(), diagnostic));
+                    .DistinctBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase).Take(15).ToArray(),
+                diagnostic,
+                snapshotStatus));
         }
         catch (Exception error)
         {
@@ -91,16 +100,16 @@ internal static class SaveRadarWorker
         catch (Exception) { return null; }
     }
 
-    private static async Task<string?> SnapshotAsync(string gameId, GameRecord game, SqliteConnectionFactory factory,
+    private static async Task<(string? Diagnostic, string? SnapshotStatus)> SnapshotAsync(string gameId, GameRecord game, SqliteConnectionFactory factory,
         DateTimeOffset started, DateTimeOffset ended)
     {
         var bindings = new GameRepository(factory).Bindings(game.GameId);
         var legacy = bindings.FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed")?.ExternalId;
         var options = SaveRadar.ReadCompatible<RadarProfileOptions>(SaveRadar.OptionsPath, gameId, legacy);
-        if (options is null) return null;
+        if (options is null) return (null, null);
         var profile = new SaveProfileRepository(factory).ListByGame(game.GameId)
             .FirstOrDefault(item => item.SaveProfileId == options.ProfileId && item.IsEnabled);
-        if (profile is null) return "自动快照已跳过（配置未启用）";
+        if (profile is null) return ("自动快照已跳过（配置未启用）", "skipped:配置未启用");
 
         var earliest = ended.AddSeconds(-2) > started ? ended.AddSeconds(-2) : started;
         var status = bindings.Count == 0 && string.IsNullOrWhiteSpace(game.VniteGameId) ? SaveCoverage.NotCovered : SaveCoverage.Unknown;
@@ -116,15 +125,15 @@ internal static class SaveRadarWorker
                 await Task.Delay(150);
             }
         }
-        if (status != SaveCoverage.NotCovered) return "自动快照已跳过（前端覆盖重叠或未知）";
+        if (status != SaveCoverage.NotCovered) return ("自动快照已跳过（前端覆盖重叠或未知）", "skipped:前端覆盖重叠或未知");
         // Use a separate lock and avoid entering the game's launch lock.
         using var mutex = new Mutex(true, RuntimeGameLock.NameFor(gameId) + ".SaveRadar", out var acquired);
         if (!acquired || new GameRepository(factory).GetById(game.GameId)?.CacheStatus != CacheStatus.Ready)
-            return "自动快照已跳过（游戏或快照仍在运行）";
+            return ("自动快照已跳过（游戏或快照仍在运行）", "skipped:游戏或快照仍在运行");
         var destination = SaveRadar.SnapshotRoot(profile.SaveProfileId);
-        SaveRadar.Snapshot(profile.ResolvedPath, destination, options.Keep, TimeSpan.FromSeconds(3),
+        var created = SaveRadar.Snapshot(profile.ResolvedPath, destination, options.Keep, TimeSpan.FromSeconds(3),
             () => !RuntimeGameLock.IsHeld(gameId) && new GameRepository(factory).GetById(game.GameId)?.CacheStatus == CacheStatus.Ready);
-        return null;
+        return (null, created ? "created" : "unchanged");
     }
 
     private static bool IsFileError(Exception error) => error is IOException or UnauthorizedAccessException or

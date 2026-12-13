@@ -59,6 +59,77 @@ public sealed class PlayerShellStateTests
         Assert.Equal("b", Assert.Single(queue.Items).Id);
     }
 
+    [Fact]
+    public void Tonight_queue_persists_to_ui_preferences_and_preserves_unrelated_keys()
+    {
+        using var fixture = new PreferencesFixture();
+        File.WriteAllText(fixture.Path, """{"theme":"dark"}""");
+        var items = new[]
+        {
+            new PlayerQueueItem("g1", "Alpha"),
+            new PlayerQueueItem("g2", "Beta", "源目录不可达")
+        };
+
+        PlayerShellState.SaveTonightQueue(fixture.Path, items);
+        var restored = PlayerShellState.ReadTonightQueue(fixture.Path);
+
+        Assert.Equal(2, restored.Count);
+        Assert.Equal("g1", restored[0].Id);
+        Assert.Null(restored[0].FailureReason);
+        Assert.Equal("g2", restored[1].Id);
+        Assert.Equal("源目录不可达", restored[1].FailureReason);
+        Assert.Contains("失败：源目录不可达", restored[1].ToString());
+
+        using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixture.Path));
+        Assert.Equal("dark", document.RootElement.GetProperty("theme").GetString());
+    }
+
+    [Fact]
+    public async Task Queue_skips_failed_item_retaining_reason_and_continues_remaining_items()
+    {
+        var queue = new PlayerCacheQueue();
+        queue.Add(new PlayerQueueItem("a", "Alpha"));
+        queue.Add(new PlayerQueueItem("b", "Beta"));
+        queue.Add(new PlayerQueueItem("c", "Gamma"));
+        var visited = new List<(string Id, int Index, int Total)>();
+
+        var summary = await queue.RunWithOutcomesAsync((item, index, total, _) =>
+        {
+            visited.Add((item.Id, index, total));
+            if (item.Id == "b")
+            {
+                return Task.FromResult(new PlayerQueueItemOutcome(Succeeded: false, Cancelled: false, Reason: "NAS 离线"));
+            }
+
+            return Task.FromResult(new PlayerQueueItemOutcome(Succeeded: true));
+        }, CancellationToken.None);
+
+        Assert.False(summary.Cancelled);
+        Assert.Equal(2, summary.SucceededCount);
+        Assert.Equal(1, summary.FailedCount);
+        Assert.Equal(new[] { ("a", 1, 3), ("b", 2, 3), ("c", 3, 3) }, visited);
+        var remaining = Assert.Single(queue.Items);
+        Assert.Equal("b", remaining.Id);
+        Assert.Equal("NAS 离线", remaining.FailureReason);
+    }
+
+    [Fact]
+    public void Player_local_search_filters_by_name_status_pin_and_launch_policy()
+    {
+        var items = new[]
+        {
+            new PlayerCachedDisplayItem("1", "Starlight RPG", "已缓存", "永久固定", "纯本地"),
+            new PlayerCachedDisplayItem("2", "Winter Visual Novel", "运行中", "保留至 12-21", "智能"),
+            new PlayerCachedDisplayItem("3", "Dungeon Crawler", "已缓存", "", "严格")
+        };
+
+        Assert.Equal("1", Assert.Single(PlayerShellState.FilterCachedGames(items, "永久固定")).GameId);
+        Assert.Equal("2", Assert.Single(PlayerShellState.FilterCachedGames(items, "12-21")).GameId);
+        Assert.Equal("1", Assert.Single(PlayerShellState.FilterCachedGames(items, "纯本地")).GameId);
+        Assert.Equal("3", Assert.Single(PlayerShellState.FilterCachedGames(items, "crawler")).GameId);
+        Assert.Equal(3, PlayerShellState.FilterCachedGames(items, "   ").Count);
+    }
+
     private sealed class PreferencesFixture : IDisposable
     {
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("vgc-player-preferences-");

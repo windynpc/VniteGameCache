@@ -22,6 +22,7 @@ public interface IGameRepository
     void UpdateManagementIntent(string gameId, ManagementIntent intent, DateTimeOffset updatedUtc);
     void UpdateLaunchModeOverride(string gameId, GameLaunchModeOverride mode, DateTimeOffset updatedUtc);
     void UpdateLaunchPolicy(string gameId, LaunchPolicy policy, DateTimeOffset updatedUtc);
+    void UpdatePinned(string gameId, bool isPinned, DateTimeOffset updatedUtc);
     void UpdateLaunchTarget(
         string gameId,
         string sourceRoot,

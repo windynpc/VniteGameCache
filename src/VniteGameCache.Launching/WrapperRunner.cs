@@ -1,3 +1,4 @@
+using System.Text.Json;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
@@ -258,11 +259,23 @@ public static partial class WrapperRunner
             }
 
             gameLock.Dispose();
+            var radarResultPath = TryGetSaveRadarResultPath(game?.GameId);
+            var previousRadarWriteUtc = radarResultPath is not null && File.Exists(radarResultPath)
+                ? File.GetLastWriteTimeUtc(radarResultPath)
+                : DateTime.MinValue;
             AgentJsonLineClient.CompleteSaveRadar(radar, processStarted, processEnded);
             if (radar != null)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                try { await radar.WaitForExitAsync(timeout.Token); }
+                try
+                {
+                    await radar.WaitForExitAsync(timeout.Token);
+                    if (radarResultPath is not null)
+                    {
+                        feedback.SaveNotice = LaunchFeedback.FormatSaveSnapshotNotice(
+                            TryReadFreshRadarSnapshotStatus(radarResultPath, previousRadarWriteUtc, processStarted));
+                    }
+                }
                 catch (OperationCanceledException) { await log.WriteAsync(request, "wrapper", "radar_timeout", processId, null, "skipped", null); }
             }
 
@@ -305,6 +318,38 @@ public static partial class WrapperRunner
         {
             await log.WriteAsync(request, "wrapper", "launch_failed", null, executablePath, "failed", error.Message);
             return Failure(request, WrapperExitCode.LaunchFailed, "launch_failed", error.Message);
+        }
+    }
+
+    private static string? TryGetSaveRadarResultPath(string? gameId) =>
+        Guid.TryParse(gameId, out var guid)
+            ? Path.Combine(VgcPaths.SaveRadarRoot, $"{guid:D}.result.json")
+            : null;
+
+    internal static string? TryReadFreshRadarSnapshotStatus(string resultPath, DateTime previousWriteUtc, DateTimeOffset sessionStartedUtc)
+    {
+        try
+        {
+            if (!File.Exists(resultPath)) return null;
+            var info = new FileInfo(resultPath);
+            if (info.Length > 128 * 1024 || (info.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+            using var document = JsonDocument.Parse(File.ReadAllText(resultPath));
+            var root = document.RootElement;
+            var isFresh = info.LastWriteTimeUtc > previousWriteUtc;
+            if (!isFresh && root.TryGetProperty("completed_utc", out var completedElement) &&
+                completedElement.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(completedElement.GetString(), out var completedUtc))
+            {
+                isFresh = completedUtc >= sessionStartedUtc;
+            }
+            if (!isFresh) return null;
+            return root.TryGetProperty("snapshot_status", out var statusElement) && statusElement.ValueKind == JsonValueKind.String
+                ? statusElement.GetString()
+                : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
         }
     }
 

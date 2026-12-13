@@ -8,6 +8,7 @@ internal sealed class LaunchFeedback
     public string? Preparation { get; set; }
     public bool OfflineLaunch { get; set; }
     public string? TranslationNotice { get; set; }
+    public string? SaveNotice { get; set; }
     public VgcLaunchMode? PreferredMode { get; set; }
     public ResolvedLaunchPlan? Plan { get; set; }
     public LaunchRecipe? Recipe { get; set; }
@@ -51,11 +52,27 @@ internal sealed class LaunchFeedback
             _ => cache + (Downgraded ? route + " → " : "") + "启动失败"
         };
         if (TranslationNotice is not null) line += " → " + TranslationNotice;
+        if (!string.IsNullOrWhiteSpace(SaveNotice)) line += " → " + SaveNotice;
         var failure = result?.ExitCode == (int)WrapperExitCode.Cancelled ? null : result?.Error?.Message;
         var diagnostic = string.Join("；", new[] { Downgraded ? Plan?.Message : null, failure }
             .OfType<string>().Select(value => string.Join(" ", value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))));
         return new LaunchReceipt(line, diagnostic.Length == 0 ? null : diagnostic,
             result?.Success == true && !Downgraded && !AlreadyRunning ? Recipe : null, exitStatus);
+    }
+
+    public static string? FormatSaveSnapshotNotice(string? snapshotStatus)
+    {
+        if (string.IsNullOrWhiteSpace(snapshotStatus)) return null;
+        var status = snapshotStatus.Trim();
+        if (status.Equals("created", StringComparison.OrdinalIgnoreCase)) return "存档已快照";
+        if (status.Equals("unchanged", StringComparison.OrdinalIgnoreCase)) return "存档无变化";
+        if (status.StartsWith("skipped:", StringComparison.OrdinalIgnoreCase))
+        {
+            var reason = status["skipped:".Length..].Trim();
+            return string.IsNullOrEmpty(reason) ? "存档快照已跳过" : $"存档快照已跳过（{reason}）";
+        }
+
+        return null;
     }
 }
 

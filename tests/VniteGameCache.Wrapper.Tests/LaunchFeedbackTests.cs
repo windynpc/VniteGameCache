@@ -117,6 +117,24 @@ public sealed class LaunchFeedbackTests : IDisposable
         Assert.Equal("SSD 缓存命中 → 直接启动 → 游戏已退出", normal.Create(Result(true, 0)).Line);
     }
 
+    [Theory]
+    [InlineData(null, "SSD 缓存命中 → 直接启动 → 游戏已退出")]
+    [InlineData("created", "SSD 缓存命中 → 直接启动 → 游戏已退出 → 存档已快照")]
+    [InlineData("unchanged", "SSD 缓存命中 → 直接启动 → 游戏已退出 → 存档无变化")]
+    [InlineData("skipped:前端覆盖重叠或未知", "SSD 缓存命中 → 直接启动 → 游戏已退出 → 存档快照已跳过（前端覆盖重叠或未知）")]
+    public void Receipt_appends_save_snapshot_notice_only_when_configured(string? snapshotStatus, string expected)
+    {
+        var feedback = new LaunchFeedback
+        {
+            Preparation = "CacheAlreadyReady",
+            PreferredMode = VgcLaunchMode.Direct,
+            Plan = Plan(VgcLaunchMode.Direct),
+            SaveNotice = LaunchFeedback.FormatSaveSnapshotNotice(snapshotStatus)
+        };
+
+        Assert.Equal(expected, feedback.Create(Result(true, 0)).Line);
+    }
+
     private static LaunchResult Result(bool success, int code) =>
         new() { GameId = "fixture", RequestId = Guid.NewGuid(), Success = success, ExitCode = code };
 

@@ -40,7 +40,9 @@ public sealed partial class CacheManagementService
         var entries = new FileEntryRepository(factory);
         var store = new CacheStore(factory, translationAssets);
         var archives = new ArchiveSourceRepository(factory);
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock();
+        try { PinRetentionStore.PruneExpired(now, _pinRetentionPath); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         var eligible = new List<CacheCleanupCandidate>();
         var locked = new List<LockedCache>();
         foreach (var game in repository.List().Where(game => game.CacheStatus is CacheStatus.Ready or CacheStatus.Running
@@ -100,6 +102,7 @@ public sealed partial class CacheManagementService
     private string? ValidateLruCandidate(GameRecord game, GameRepository repository, bool checkIndex = true)
     {
         if (game.IsPinned) return "pinned";
+        if (PinRetentionStore.IsTemporarilyPinned(_pinRetentionPath, game.GameId, _clock())) return "pinned_temporary";
         if (game.PendingManualSaveBackup || game.ContainsPossibleSaveData ||
             game.CacheStatus is CacheStatus.PendingSaveSync or CacheStatus.Conflict ||
             new ConflictRepository(factory).GetUnresolvedByGame(game.GameId).Count > 0)

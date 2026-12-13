@@ -11,7 +11,11 @@ namespace VniteGameCache.Caching;
 public sealed record RadarRoot(string Path, string Reason, bool EngineMatch);
 public sealed record RadarFile(string Path, long Length, DateTime ModifiedUtc);
 public sealed record RadarCandidate(string Path, DateTime ModifiedUtc, string Reason, bool EngineMatch);
-public sealed record RadarResult(DateTimeOffset CompletedUtc, IReadOnlyList<RadarCandidate> Candidates, string? Diagnostic = null);
+public sealed record RadarResult(
+    DateTimeOffset CompletedUtc,
+    IReadOnlyList<RadarCandidate> Candidates,
+    string? Diagnostic = null,
+    string? SnapshotStatus = null);
 public sealed record NativeSaveCoverage(DateTimeOffset CapturedUtc, string[]? Paths, bool Final = false);
 public sealed record RadarProfileOptions(string ProfileId, int Keep = 3);
 

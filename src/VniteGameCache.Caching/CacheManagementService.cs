@@ -8,10 +8,14 @@ public sealed partial class CacheManagementService(
     bool protectConfigFiles = false,
     Func<string, long>? availableFreeSpaceProvider = null,
     Action<string>? deleteDirectory = null,
-    TranslationAssets? translationAssets = null)
+    TranslationAssets? translationAssets = null,
+    string? pinRetentionPath = null,
+    Func<DateTimeOffset>? clock = null)
 {
     private readonly Func<string, long> availableFreeSpaceProvider = availableFreeSpaceProvider ?? ReadAvailableFreeSpace;
     private readonly Action<string> deleteDirectory = deleteDirectory ?? (path => Directory.Delete(path, recursive: true));
+    private readonly string? _pinRetentionPath = pinRetentionPath;
+    private readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.UtcNow);
 
     private static readonly string[] SaveDataPathHints = SaveRadar.Common;
 

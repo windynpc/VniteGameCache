@@ -76,6 +76,29 @@ public sealed class SaveRadarWorkerTests : IDisposable
         var result = SaveRadar.Read<RadarResult>(resultPath);
         Assert.NotNull(result);
         Assert.DoesNotContain("前端覆盖重叠或未知", result.Diagnostic ?? string.Empty);
+        Assert.Equal("created", result.SnapshotStatus);
+
+        // Second run with unchanged save content must report "unchanged".
+        await RunWorkerAsync(gameId, dbPath, dataRoot, () => { });
+        var unchangedResult = SaveRadar.Read<RadarResult>(resultPath);
+        Assert.NotNull(unchangedResult);
+        Assert.Equal("unchanged", unchangedResult.SnapshotStatus);
+
+        // Disable auto snapshot (options = null) -> SnapshotStatus must be null so ordinary receipt stays clean.
+        var prevDisableRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", dataRoot);
+            SaveRadar.Write<RadarProfileOptions?>(SaveRadar.OptionsPath(gameId), null);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", prevDisableRoot);
+        }
+        await RunWorkerAsync(gameId, dbPath, dataRoot, () => { });
+        var unconfiguredResult = SaveRadar.Read<RadarResult>(resultPath);
+        Assert.NotNull(unconfiguredResult);
+        Assert.Null(unconfiguredResult.SnapshotStatus);
 
         string snapshotDir;
         var prevRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");

@@ -59,6 +59,8 @@ internal sealed partial class MainForm : Form
     private readonly string _projectRoot = ResolveProjectRoot();
     private readonly string _uiConfigPath = Path.Combine(
         VniteGameCache.Contracts.VgcPaths.DataRoot, "config", "control-panel-ui.json");
+    private readonly string _uiPreferencesPath = Path.Combine(
+        VniteGameCache.Contracts.VgcPaths.ConfigRoot, "ui-preferences.json");
     private readonly string _stateBackupRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "backups", "state");
     private List<GameRow> _allRows = [];
     private bool _sourcesProbed;
