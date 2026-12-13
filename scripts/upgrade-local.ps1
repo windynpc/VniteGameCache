@@ -81,6 +81,14 @@ function Verify-PackageManifest {
         $relative = [IO.Path]::GetRelativePath($Root,$file.FullName).Replace('\','/')
         if ($relative -ne 'SHA256SUMS.txt' -and !$script:expected.ContainsKey($relative)) { throw "Unlisted $relative" }
     }
+    # build-release embeds the exact required inventory, including optional integration assets.
+    $inventory = '__VGC_PACKAGE_INVENTORY__'
+    if (!$inventory.StartsWith('__')) {
+        foreach ($required in $inventory.Split('|')) {
+            if (!$script:expected.ContainsKey($required)) { throw "Missing package asset $required" }
+        }
+        if ($inventory.Split('|').Count -ne $script:expected.Count) { throw 'Unexpected package assets' }
+    }
     foreach ($required in 'bin/VGC.Launcher.exe','bin/VniteGameCache.Launching.dll','bin/VniteGameCache.Agent.exe','bin/VniteGameCache.Wrapper.exe','bin/VniteGameCache.ControlPanel.exe','plugin/index.js','plugin/manifest.json','plugin/lib/commands.js') {
         if (!$script:expected.ContainsKey($required)) { throw "Missing $required" }
     }
@@ -220,7 +228,8 @@ function Package-Entries($prefix) {
     }
 }
 $local = Join-Path $currentRoot "SHA256SUMS.local-$BackupTag.txt"
-$tmp = "$pointerPath.$BackupTag.tmp"
+$manifestCreated = $false
+$tmp = "$pointerPath.$([guid]::NewGuid().ToString('N')).tmp"
 try {
     $env:VGC_DATA_ROOT = $DataRoot
     & (Join-Path $packageBin 'VniteGameCache.Agent.exe') upgrade-backup (Join-Path $backupRoot 'database.db')
@@ -245,9 +254,14 @@ try {
             if ((Get-FileHash -LiteralPath (Join-Path $change.Target $entry.Rel)).Hash -ne $entry.Sha) { throw 'Installation mismatch' }
         }
     }
+    if (Test-Path -LiteralPath $local) { throw 'Duplicate local manifest' }
     [IO.File]::WriteAllLines($local,$manifest)
+    $manifestCreated = $true
+    if (Compare-Object $manifest ([IO.File]::ReadAllLines($local))) { throw 'Deployment manifest readback mismatch' }
     [IO.File]::Move($tmp,$pointerPath,$true)
 } catch {
+    if ($manifestCreated) { Remove-Item -LiteralPath $local -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
     for ($i=$changes.Count-1; $i -ge 0; $i--) {
         $change=$changes[$i]
         try {

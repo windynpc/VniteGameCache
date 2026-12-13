@@ -204,6 +204,12 @@ try {
         Copy-Item -LiteralPath 'scripts/install-playnite-plugin.ps1' -Destination $scriptRoot
     }
 
+    $upgrade = Join-Path $scriptRoot 'upgrade-local.ps1'
+    $inventory = (Get-ChildItem -LiteralPath $packageRoot -Recurse -File | ForEach-Object {
+        [IO.Path]::GetRelativePath($packageRoot,$_.FullName).Replace('\','/')
+    } | Sort-Object) -join '|'
+    $content = [IO.File]::ReadAllText($upgrade).Replace('__VGC_PACKAGE_INVENTORY__',$inventory.Replace("'","''"))
+    [IO.File]::WriteAllText($upgrade,$content)
     $checksumFile = Join-Path $packageRoot 'SHA256SUMS.txt'
     $checksumLines = Get-ChildItem -LiteralPath $packageRoot -Recurse -File |
         Where-Object { $_.FullName -ne $checksumFile } |
