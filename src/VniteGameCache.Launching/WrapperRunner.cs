@@ -259,7 +259,14 @@ public static partial class WrapperRunner
                 return Failure(request, WrapperExitCode.LaunchFailed, "game_process_exit_failed", $"游戏进程退出码 {process.ExitCode}");
             }
 
+            gameLock.Dispose();
             AgentJsonLineClient.CompleteSaveRadar(radar, processStarted, processEnded);
+            if (radar != null)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                try { await radar.WaitForExitAsync(timeout.Token); }
+                catch (OperationCanceledException) { await log.WriteAsync(request, "wrapper", "radar_timeout", processId, null, "skipped", null); }
+            }
 
             if (!stopped && gameObserved && !feedback.Downgraded && !string.IsNullOrWhiteSpace(game?.CacheRoot))
             {

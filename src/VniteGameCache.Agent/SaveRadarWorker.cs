@@ -94,15 +94,16 @@ internal static class SaveRadarWorker
     private static async Task<string?> SnapshotAsync(string gameId, GameRecord game, SqliteConnectionFactory factory,
         DateTimeOffset started, DateTimeOffset ended)
     {
-        var options = SaveRadar.Read<RadarProfileOptions>(SaveRadar.OptionsPath(gameId));
+        var bindings = new GameRepository(factory).Bindings(game.GameId);
+        var legacy = bindings.FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed")?.ExternalId;
+        var options = SaveRadar.ReadCompatible<RadarProfileOptions>(SaveRadar.OptionsPath, gameId, legacy);
         if (options is null) return null;
         var profile = new SaveProfileRepository(factory).ListByGame(game.GameId)
             .FirstOrDefault(item => item.SaveProfileId == options.ProfileId && item.IsEnabled);
         if (profile is null) return "自动快照已跳过（配置未启用）";
 
-        var bindings = new GameRepository(factory).Bindings(game.GameId);
         var earliest = ended.AddSeconds(-2) > started ? ended.AddSeconds(-2) : started;
-        var status = bindings.Count == 0 ? SaveCoverage.NotCovered : SaveCoverage.Unknown;
+        var status = bindings.Count == 0 && string.IsNullOrWhiteSpace(game.VniteGameId) ? SaveCoverage.NotCovered : SaveCoverage.Unknown;
         if (bindings.Count > 0)
         {
             for (var i = 0; i < 12; i++)

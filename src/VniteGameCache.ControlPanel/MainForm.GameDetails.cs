@@ -165,7 +165,7 @@ internal sealed partial class MainForm
     {
         try
         {
-            var result = SaveRadar.Read<RadarResult>(SaveRadar.ResultPath(RadarId(vniteId, gameId)));
+            var result = SaveRadar.ReadCompatible<RadarResult>(SaveRadar.ResultPath, RadarId(vniteId, gameId), vniteId);
             return result is null ? "" :
                 $"存档雷达：{result.Candidates.Count} 个候选{(result.Diagnostic is null ? "" : $" · {result.Diagnostic}")}\r\n";
         }
@@ -178,7 +178,7 @@ internal sealed partial class MainForm
         try
         {
             var id = RadarId(row.VniteId, row.GameId);
-            var result = SaveRadar.Read<RadarResult>(SaveRadar.ResultPath(id));
+            var result = SaveRadar.ReadCompatible<RadarResult>(SaveRadar.ResultPath, id, row.VniteId);
             using var dialog = new Form { Text = "存档雷达", Width = 850, Height = 300, StartPosition = FormStartPosition.CenterParent };
             using var list = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
             var candidates = result?.Candidates ?? [];

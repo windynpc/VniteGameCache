@@ -33,6 +33,13 @@ public static class SaveRadar
     public static string SnapshotRoot(string profileId) => Path.Combine(LocalRoot, "save-radar", "snapshots",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profileId))));
 
+    public static T? ReadCompatible<T>(Func<string,string> path, string id, string? legacy)
+    {
+        var current = path(id);
+        // A JSON null is a deliberate opt-out and must shadow the old file.
+        return Read<T>(File.Exists(current) || !Guid.TryParse(legacy, out _) ? current : path(legacy!));
+    }
+
     public static T? Read<T>(string path)
     {
         EnsureLocalUnlinked(path);

@@ -144,7 +144,11 @@ public sealed class SaveRadarWorkerTests : IDisposable
         try
         {
             Environment.SetEnvironmentVariable("VGC_DATA_ROOT", dataRoot);
-            SaveRadar.Write(SaveRadar.OptionsPath(internalId), new RadarProfileOptions(profile.SaveProfileId, Keep: 3));
+            SaveRadar.Write(SaveRadar.OptionsPath(externalVniteId), new RadarProfileOptions(profile.SaveProfileId, Keep: 3));
+            Assert.NotNull(SaveRadar.ReadCompatible<RadarProfileOptions>(SaveRadar.OptionsPath, internalId, externalVniteId));
+            SaveRadar.Write<RadarProfileOptions?>(SaveRadar.OptionsPath(internalId), null);
+            Assert.Null(SaveRadar.ReadCompatible<RadarProfileOptions>(SaveRadar.OptionsPath, internalId, externalVniteId));
+            File.Delete(SaveRadar.OptionsPath(internalId));
         }
         finally
         {
