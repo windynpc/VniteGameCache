@@ -65,7 +65,7 @@ function Verify-PackageManifest {
         }
         $digest = $Matches[1].ToUpperInvariant()
         $rel = $Matches[2]
-        $rel = $rel.Replace('\\','/')
+        $rel = $rel.Replace('\','/')
         if ($rel -match '(^/|:|(^|/)\.\.(/|$))' -or $script:expected.ContainsKey($rel)) { throw 'Invalid manifest path' }
         $script:expected[$rel] = $digest
         $full = Join-Path $Root $rel

@@ -18,7 +18,7 @@ public interface IGameRepository
         DateTimeOffset? lastPlayedUtc,
         bool? containsPossibleSaveData,
         bool? pendingManualSaveBackup,
-        DateTimeOffset updatedUtc);
+        DateTimeOffset updatedUtc, long? expectedRevision = null);
     void UpdateManagementIntent(string gameId, ManagementIntent intent, DateTimeOffset updatedUtc);
     void UpdateLaunchModeOverride(string gameId, GameLaunchModeOverride mode, DateTimeOffset updatedUtc);
     void UpdateLaunchTarget(

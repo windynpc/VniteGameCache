@@ -5,6 +5,13 @@ namespace VniteGameCache.Indexing.Tests;
 
 public sealed class EngineCriticalClassifierTests
 {
+    [Fact]
+    public void MutableSlotIsNeverCritical()
+    {
+        Assert.Equal(FileRole.Save, FileClassifier.Classify("data/save/slot.json", null));
+        Assert.False(FileClassifier.IsEngineCriticalDataFile("data/save/slot.json"));
+    }
+
     [Theory]
     [InlineData("data/System.json")]
     [InlineData("data/MapInfos.json")]
@@ -18,7 +25,7 @@ public sealed class EngineCriticalClassifierTests
     }
 
     [Theory]
-    [InlineData("data/save/slot.json")]
+    [InlineData("data/custom.json")]
     [InlineData("config/settings.json")]
     [InlineData("settings.json")]
     [InlineData("ManualTransFile.json")]

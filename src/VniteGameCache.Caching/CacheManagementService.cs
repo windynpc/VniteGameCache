@@ -31,7 +31,7 @@ public sealed partial class CacheManagementService(
 
     public async Task<CacheResult> QuickRefreshAsync(string gameId, CancellationToken cancellationToken = default)
     {
-        using var lease = RuntimeGameLock.TryAcquire(gameId);
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(gameId);
         if (lease == null || new ArchiveSourceRepository(factory).GetByGameId(gameId) is not null)
             return new CacheResult(CacheResultStatus.VerificationFailed, gameId, false,
                 lease == null ? "game_running" : "archive_refresh_requires_review", "Cache unavailable for refresh.",
