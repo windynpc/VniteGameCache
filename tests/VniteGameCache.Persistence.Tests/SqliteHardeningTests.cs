@@ -23,6 +23,27 @@ public sealed class SqliteHardeningTests : IDisposable
         Assert.Equal(CacheStatus.Running, games.GetById("race")!.CacheStatus);
     }
 
+    [Fact]
+    public void ActiveWriterAndWalOnlyCommitSurviveFailedRestore()
+    {
+        var path = Path.Combine(_root,"active.db");
+        var snapshot = Path.Combine(_root,"before.db");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(path));
+        new MigrationRunner(factory).Initialize();
+        var games = new GameRepository(factory);
+        games.Create(SampleGame("first","First"));
+        SqliteMaintenance.BackupOnline(path,snapshot);
+        using var writer = factory.OpenConnection();
+        using var command = writer.CreateCommand();
+        command.CommandText = "PRAGMA wal_autocheckpoint=0; UPDATE games SET display_name='Committed'; BEGIN IMMEDIATE;";
+        command.ExecuteNonQuery();
+        Assert.True(new FileInfo(path+"-wal").Length > 32);
+        Assert.Throws<SqliteException>(() => SqliteMaintenance.RestoreAtomic(snapshot,path));
+        command.CommandText = "ROLLBACK";
+        command.ExecuteNonQuery();
+        Assert.Equal("Committed",games.GetById("first")!.DisplayName);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

@@ -93,6 +93,17 @@ public sealed class ReadOnlyCommandsTests : IDisposable
         Assert.Equal(TaskState.Copying, task.State);
     }
 
+    [Fact]
+    public async Task BackgroundPrepareHonorsWrapperMutexBeforeOpeningDatabase()
+    {
+        var id = Guid.NewGuid().ToString("D");
+        var path = Path.Combine(_root, "must-not-exist.db");
+        using var lease = VniteGameCache.Contracts.RuntimeGameLock.TryAcquire(id);
+        Assert.NotNull(lease);
+        Assert.Equal(20, await RunAgentCliAsync("prepare-cache","--game-id",id,"--db-path",path));
+        Assert.False(File.Exists(path));
+    }
+
     private static async Task<int> RunAgentCliAsync(params string[] args)
     {
         var agentDll = typeof(AgentProgram).Assembly.Location;

@@ -105,6 +105,11 @@ public sealed class CacheVerificationPolicyTests : IDisposable
         var verifier = new CacheVerifier();
         var error = Assert.Throws<CacheException>(() => verifier.Verify(plan, files, allowReadyMarkerShortcut: false));
         Assert.Equal("cache_file_hash_mismatch", error.Code);
+        File.Delete(Path.Combine(source,"data.pak"));
+        var unavailable = Assert.Throws<CacheException>(() => verifier.Verify(plan, files, false));
+        Assert.Equal("cache_hash_baseline_missing", unavailable.Code);
+        verifier.Verify(plan, [files[0], files[1] with { RelativePath = "data/save/slot.json", FileRole = FileRole.Save },
+            files[1] with { RelativePath = "data/System.json", FileRole = FileRole.Excluded }], false);
     }
 
     [Fact]
