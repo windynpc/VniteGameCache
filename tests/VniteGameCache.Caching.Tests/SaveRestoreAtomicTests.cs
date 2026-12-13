@@ -46,6 +46,36 @@ public sealed class SaveRestoreAtomicTests : IDisposable
         Assert.True(File.Exists(Path.Combine(_saveDir,"old")));
     }
 
+    [Fact]
+    public void RestoreMissingFileAndRejectEmptyZip()
+    {
+        var file = Path.Combine(_saveDir, "slot.sav");
+        File.WriteAllText(file, "original");
+        var id = _service.AddOrUpdate(new(_gameId, "Slot", SaveProfileSourceType.Absolute, file,
+            Path.Combine(_root,"backup"), SingleFile: true)).SaveProfileId;
+        var backup = _service.Backup(id);
+        File.Delete(file);
+        _service.Restore(backup.BackupId);
+        Assert.Equal("original", File.ReadAllText(file));
+        var empty = Path.Combine(_root,"empty.zip");
+        using (ZipFile.Open(empty, ZipArchiveMode.Create)) { }
+        Assert.Throws<CacheException>(() => _service.Import(id, empty));
+        Assert.Equal("original", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void ResumeAfterInterruptedRenameAndRejectOverlappingInput()
+    {
+        var id = _service.AddOrUpdate(new(_gameId, "Save", SaveProfileSourceType.Absolute, _saveDir,
+            Path.Combine(_root,"backup"))).SaveProfileId;
+        File.WriteAllText(Path.Combine(_saveDir, "slot"), "keep");
+        Directory.Move(_saveDir, _saveDir + ".vgc-previous-" + id);
+        var empty = Directory.CreateDirectory(Path.Combine(_root,"empty")).FullName;
+        Assert.Throws<IOException>(() => _service.Import(id, empty));
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(_saveDir,"slot")));
+        Assert.Throws<IOException>(() => _service.Import(id, _root));
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

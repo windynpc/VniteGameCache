@@ -10,7 +10,8 @@ public sealed record SaveProfileCreateRequest(
     SaveProfileSourceType SourceType,
     string PathTemplate,
     string? BackupRoot = null,
-    bool IsPrimary = false);
+    bool IsPrimary = false,
+    bool? SingleFile = null);
 
 public sealed record SaveProfileValidation(
     string SaveProfileId,
@@ -61,7 +62,12 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             IsEnabled = existing?.IsEnabled ?? true,
             CreatedUtc = existing?.CreatedUtc ?? DateTimeOffset.UtcNow
         };
-        if (persist) repository.Upsert(profile);
+        if (persist)
+        {
+            repository.Upsert(profile);
+            if (request.SingleFile.HasValue || File.Exists(resolved) || Directory.Exists(resolved))
+                WriteKind(profile, request.SingleFile ?? File.Exists(resolved));
+        }
         return profile;
     }
 
@@ -268,6 +274,10 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         return (fileCount, totalBytes);
     }
 
+    private static void WriteKind(SaveProfileRecord profile, bool single) =>
+        AtomicFile.WriteAllText(Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind"),
+            single ? "file" : "directory");
+
     private static string Previous(SaveProfileRecord profile) =>
         Path.TrimEndingDirectorySeparator(profile.ResolvedPath) + ".vgc-previous-" + SafeName(profile.SaveProfileId);
 
@@ -323,7 +333,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 single = zip.Entries.Count == 1 && zip.Entries[0].FullName.Equals(Path.GetFileName(fullTarget), StringComparison.OrdinalIgnoreCase);
             }
         }
-        File.WriteAllText(kind, single ? "file" : "directory");
+        WriteKind(profile, single);
         if (single)
         {
             return ImportSingleFileAtomic(fullTarget, inputPath);
@@ -402,7 +412,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         var parent = Path.GetDirectoryName(fullTarget)!;
         var token = Guid.NewGuid().ToString("N");
         var stageFile = Path.Combine(parent, $".vgc-save-file-stage-{token}.tmp");
-        var backupFile = Path.Combine(parent, $".vgc-save-file-previous-{token}.tmp");
+
         try
         {
             if (File.Exists(inputPath) && Path.GetExtension(inputPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
@@ -444,7 +454,9 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         foreach (var entry in archive.Entries)
         {
             if (string.IsNullOrWhiteSpace(entry.Name)) continue;
-            var destination = Path.GetFullPath(Path.Combine(stageRoot, entry.FullName));
+            var destination = SafePath.TryResolveUnderRoot(stageRoot, entry.FullName);
+            if (Path.IsPathRooted(entry.FullName) || destination == null)
+                throw new CacheException(CacheResultStatus.InvalidCachePath, "zip_path_escape", "Invalid archive entry");
             if (!destination.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
             {
                 throw new CacheException(CacheResultStatus.InvalidCachePath, "zip_path_escape", $"ZIP entry escapes target path: {entry.FullName}");
