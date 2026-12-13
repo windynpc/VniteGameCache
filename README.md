@@ -1,147 +1,77 @@
-# Vnite Game Cache
+# Vnite Game Cache (VGC)
 
-Vnite Game Cache 是一个面向 Windows 与 NAS 游戏库的本地缓存、持久索引和存档同步项目。
+Vnite Game Cache 是一个面向 Windows 与 NAS 游戏库的**持久游戏缓存与运行资产管理层（Persistent Game Cache & Runtime Management Layer）**：
 
-主要使用场景：
+- **NAS（如 SMB / fnOS）**：只读原始游戏主库（目录或 ZIP / 7z / RAR 压缩包）。
+- **本地 SSD**：按需准备、可随时安全重建的高速运行缓存。
+- **前端与工具分工**：适配 **Vnite 4.x**、**Playnite（可选 `net462` 适配器）** 与 **独立模式**；可选薄集成 **MTool**（翻译模板与译文保护）及 **ZScripter**（移动端打包导出与三方存档接回）。
 
-- 游戏本体存放在 NAS
-- Windows 电脑使用本地 SSD 作为持久缓存
-- 通过 Vnite 管理本地游戏、封面、元数据和启动入口
-- 游戏类型主要包括 Galgame、RPG Maker、Unity 单机游戏、独立游戏和 DRM-free 游戏
-- 首次启动时允许完整索引和复制
-- 后续重复启动不得递归扫描整个 NAS 游戏目录
-- 游戏退出后只同步存档、配置和其他已登记的可变数据
+---
 
-本项目不是简单的文件复制脚本，而是一个 Persistent Game Cache（持久游戏缓存层）。
+## 核心架构与边界
 
-## 开发入口
+- **无常驻后台守护进程（No Daemon）**：按启动/操作按需唤醒 `VniteGameCache.Agent.exe` 与 `VniteGameCache.Wrapper.exe`，游戏退出即收尾。
+- **原生薄壳 + 内容寻址共享运行时**：每游戏独立入口 `launchers-v2/<guid>/VGC.Launcher.exe`（~117 KiB 静态 CRT Win32 C++ 薄壳 + 外层 Windows Job Object），通过 `runtime/current.json` 无缝拉起版本化共享运行时，实现双开单停互不干扰与免改快捷方式热升级。
+- **单一数据源与状态存储**：SQLite（WAL 模式，Schema v6）集中维护游戏索引、多前端绑定（`game_frontend_bindings`）、启动配方与会话回执、存档配置与隔离区记录。
+- **数据安全底线**：永不修改 NAS 游戏本体；隔离区中含疑似存档或本地独有译文的条目永不按保留天数静默删除；存档恢复与缓存切换采用同卷原子暂存/切换/回滚机制。
 
-Codex 开始工作前必须先阅读：
+---
 
-1. `AGENTS.md`
-2. `docs/vision.md`
-3. `docs/architecture.md`
-4. `docs/indexing.md`
-5. `docs/cache.md`
-6. `docs/save-sync.md`
-7. `docs/reliability.md`
-8. `docs/roadmap.md`
-9. `tasks/phase-1-research.md`
+## 主要能力
 
-## 当前状态
+1. **按需高速缓存与热启动**
+   - 目录源使用 Robocopy 增量复制，归档源（ZIP / 7z / RAR）使用 7-Zip 按需解压并记录成员级基线；冷启动超过 1.7 秒弹出带封面、进度与取消按钮的延迟浮窗，热命中零弹窗秒开。
+   - 重建成本感知的分层 LRU 清理（`Locked / Cold / Warm / Hot`）与超龄暂存目录回收。
+2. **启动配方、短回执与多前端身份**
+   - 记住“上次真正成功启动的入口与模式”（`Direct` / `TranslationPreferred` / `MTool`），会话落库结构化退出状态与一行短回执。
+   - 支持 Vnite、Playnite 与无前端独立模式共享同一内部游戏身份与运行锁，并提供可逆安全还原中心（接管一致性检查、安全还原与撤销）。
+3. **资产保护与跨端交接**
+   - 内置轻量引擎指纹与零配置「存档雷达」（Save Radar）+ 可选退出后本地快照（与 Vnite 原生备份自动避让，不互相覆盖）。
+   - MTool 本地译文（`ManualTransFile.json` / `TrsData.bin` / `MTool挂载翻译.txt`）在清缓存与重建前自动归档保护，支持目录与归档源。
+   - ZScripter 跨端工作流：导出兼容引擎游戏包，并支持三方比对（导出基线 / PC 当前 / 移动端回传）的原子存档接回与撤销。
+4. **双视图 WinForms 控制台（`.NET 10` 原生深色模式）**
+   - 默认极简「玩家视图」（缓存盘空间、已缓存列表、释放空间、手动「今晚玩」队列、托盘驻留）与完整「专家视图」（批量管理、可执行程序管理器、修复中心、诊断与在线备份/恢复），自动跟随 Windows 系统浅色/深色主题。
 
-Phase 5.10 已完成真实 Renderer 可见与鼠标点击验收：自动导入的插件管理条目可在 Vnite 中搜索、可见、重启后仍存在，并可通过真实鼠标点击进入 Wrapper 缓存链路。
+---
 
-已验证：
+## 运行环境要求
 
-- 真实 Vnite 可加载最新 `vnite-game-cache` 插件。
-- UNC 游戏库一级目录 Dry Run 可识别自动导入、待确认和忽略项。
-- 真实 Vnite `GameDB.setGame` / `setGameLocal` 可创建、更新并持久化游戏条目。
-- 新导入的插件管理游戏会写入 Wrapper 启动字段，并通过 `--game-id` 读取 SQLite 中的真实游戏配置。
-- 已导入但仍指向 source exe 的插件管理条目可 Dry Run、迁移、备份并恢复原始启动字段。
-- 真实 Vnite 主启动服务进入 Wrapper 后，首次启动可完成 NAS 到 SSD 缓存并从 `cache_root` 启动。
-- 第二次启动返回 `robocopy_called=false`，继续从 `cache_root` 启动。
-- Vnite 重启后 Wrapper 启动字段仍持久化。
-- Renderer 搜索 `VGC Renderer Test A` 可找到自动导入条目。
-- 真实鼠标点击可见条目后，首次启动缓存到 SSD 并从 `cache_root` 启动。
-- 第二次真实鼠标点击返回 `CacheAlreadyReady`，并由 Agent 计划确认 `robocopy_called=false`。
+- Windows 10 / 11 x64
+- **.NET 10 Desktop Runtime x64**（核心工程基于 `.NET 10 LTS`；Playnite 可选适配器基于 `net462`）
+- Vnite 4.x（使用 Vnite 插件时）
+- 7-Zip（使用 ZIP / 7z / RAR 压缩包游戏源时）
 
-仍需收口：
+---
 
-- 插件还缺少面向最终用户的完整 Dry Run / Import / Migrate 点击界面。
-- Vnite `script` 启动模式会打开 `cmd.exe` 窗口，后续需要 UX 收口。
-- MTool 仍没有可用的目标游戏 CLI；可选的 MTool 模式优先解析已识别的 BAT 模板并使用当前配置的 MTool 组件。没有可识别 BAT 时回退到翻译模式，该模式也可选择缓存目录中的 `MTool_Game.exe`。Wrapper 已增加 Windows 作业对象以约束本次启动的进程链；MTool_Game.exe 派生进程的 Vnite 停止按钮仍需真实验收。
+## 开发与构建入口
 
-最新结论见：
+开始开发前请阅读：
 
-- `docs/research/phase-5.10-renderer-visibility-click-results.md`
+1. [AGENTS.md](AGENTS.md) — 协作与工作树边界
+2. [CONTRIBUTING.md](CONTRIBUTING.md) — 提交与代码规范
+3. [HANDOFF.md](HANDOFF.md) — 最新版本状态与验收回执
+4. [docs/v2-architecture-blueprint.md](docs/v2-architecture-blueprint.md) — V2 架构蓝图
+5. [docs/decisions.md](docs/decisions.md) — 架构决策记录（ADR）
 
-## Phase 6 Current State
+### 本地构建与验证
 
-Phase 6 adds productization features around the completed cache launch chain:
+```powershell
+# 1. .NET 10 解决方案还原、构建与全量回归测试
+dotnet restore VniteGameCache.sln
+dotnet build VniteGameCache.sln -c Release --no-restore
+dotnet test VniteGameCache.sln -c Release --no-build
 
-- LRU cleanup suggestions and optional auto cleanup that deletes re-creatable game body data, preserves detected user data, and rechecks real SSD free space.
-- Quick refresh cache without deleting SSD-only files.
-- Safe cache clear to quarantine and restore.
-- Expired quarantine cleanup; `0` retention days means never auto-delete.
-- Manual Save Profiles with backup, import, export, and restore.
-- Wrapper no longer needs a visible console window, and plugin-managed Vnite entries use per-game `.lnk` launchers instead of script-mode `cmd.exe`.
-- Wrapper/Agent now mark real game runtime state, and cleanup checks both SQLite state and a per-game named mutex before touching cache.
-- Plugin settings are mirrored to `%LOCALAPPDATA%\VniteGameCache\config\settings.json`, so Agent and Control Panel use the same cache root, backup root and cleanup thresholds as the Vnite plugin.
-- Wrapper launch preparation now performs a bounded source quick probe. Unchanged games keep the zero-copy fast path, while detected source changes trigger the existing transactional full index before cache preparation.
-- Invalid or unsupported shared settings no longer silently fall back to another database or cache root; Control Panel reports the configuration health state.
-- Robocopy progress is streamed to the Control Panel with estimated percentage, throughput, remaining files and ETA.
-- Automatic adoption is event-first, runs one startup reconciliation, and keeps a low-frequency 15-minute fallback scan.
-- Wrapper process supervision keeps discovering delayed child processes while the observed launcher chain is still alive.
-- Existing-game adoption writes per-game `.lnk` launchers instead of script launchers, preserves Vnite save paths and other local user fields, and expands mapped-drive aliases such as `\\FNAS\Game` to `G:\` when Windows exposes the mapping.
-- Cache cleanup and user-data detection skip Windows reparse points, so Junctions or symlinks inside a cache are not followed during size calculation or protected-data copying.
-- Control Panel now includes a self-check report and readable adoption diagnostics. Failed or skipped automatic adoption is written to `%LOCALAPPDATA%\VniteGameCache\diagnostics`, and stale actionable diagnostics are cleared when the latest run is clean.
-- Direct remains the default launch mode. Optional `TranslationPreferred` selects a paired ZH/CN/CHS/SC/中文/简中/汉化 or AI-model EXE beside the cached executable, then falls back to a game-local `MTool_Game.exe`; optional `MTool` first uses recognized BAT templates with the current MTool loaders and falls back to `TranslationPreferred` when no BAT is recognized.
-- Control Panel shows per-game MTool executable/template/component diagnostics and provides shortcuts to open MTool/MCenter, MTool link root, and selected game MTool template; VGC treats MTool BAT files as templates only.
+# 2. Playnite 适配器（net462，独立于 .sln）
+dotnet build src\VniteGameCache.Playnite\VniteGameCache.Playnite.csproj -c Release
 
-Still out of scope:
+# 3. Vnite 插件测试与全量模块语法检查
+Push-Location src\VniteGameCache.Plugin
+npm test
+npm run build
+Pop-Location
 
-- Automatic bidirectional save synchronization.
-- NAS Agent and automatic incremental monitoring.
-- Complex embedded UI and generic MTool target-game CLI guessing.
+# 4. 生成正式发布包（含 MSVC 原生薄壳、Playnite 适配器与 SHA256SUMS.txt）
+.\scripts\build-release.ps1
+```
 
-Latest Phase 6 results:
-
-- `docs/research/phase-6-productization-save-profiles-results.md`
-
-## Phase 7 Control Panel UX
-
-Phase 7 focuses on recovery, reconciliation and large-library operations after the core cache launch chain is usable:
-
-- Control Panel shows clickable status cards, common views, status icons, dynamic right-click actions and a multi-select batch bar.
-- Large libraries can be filtered by pending, unmanaged, uncached, cached, failed, invalid path, duplicate, ignored, suspended and recently played states.
-- Batch actions reuse existing backend paths for adoption requests, cache preparation, diagnostics, cache clearing and management intent changes.
-- State backup, restore and last-operation undo are exposed from the settings/diagnostics page.
-- Release validation reports are written to `dist/current/validation`.
-
-Latest Phase 7 results:
-
-- `docs/research/phase-7.3-batch-onboarding-operations-results.md`
-
-## Phase 8 Recovery
-
-Phase 8.1 adds explicit recovery for VGC takeover residue:
-
-- `TakeoverResidue` is reported when Vnite still contains Wrapper / `.lnk` / `--game-id` fields but SQLite, PluginDB or shortcut identity is incomplete.
-- Control Panel can run Dry Run, clear takeover properties for one or many games, and clear then re-adopt.
-- Deletion semantics are split: `仅删除插件记录` is temporary VGC data removal, while `删除插件记录并清除接管属性（推荐）` also restores Vnite launch fields to a re-detectable state.
-- Clear takeover keeps Vnite metadata, root path, cover, tags, category, save paths, source game files and saves.
-
-当前控制台删除入口的安全限制：关联 Vnite 的游戏使用“解除 VGC 接管并删记录（保留缓存）”，先清除 VGC 启动字段，再删除 VGC 记录；“仅删孤立 VGC 记录（高级）”只用于没有 Vnite 关联的记录。有 Save Profile 的游戏会被阻止删除记录，以保留存档备份索引。缓存、Manifest、备份 ZIP、日志和诊断报告不会随记录删除；清除缓存需单独执行，并受存档保护与 Quarantine 规则约束。
-
-Latest Phase 8.1 results:
-
-- `docs/research/phase-8.1-clear-takeover-properties-results.md`
-
-Phase 8.2 unifies takeover consistency checks and safe re-adoption:
-
-- Control Panel exposes `检查接管一致性`, `一键安全修复`, and `批量重新接管`.
-- The plugin writes `takeover-consistency-latest.json` with environment, shortcut, SQLite, PluginDB and adoption statistics.
-- Wrapper shortcuts now include `--game-id`, `--vnite-id`, and `--source-root`, allowing unique Auto Rebind when Vnite IDs change.
-- Batch adoption isolates per-game failures instead of aborting the whole batch.
-- Shortcut names are sanitized with Windows reserved-name and length handling, with `GameId.lnk` fallback.
-
-Latest Phase 8.2 results:
-
-- `docs/research/phase-8.2-takeover-consistency-results.md`
-
-
-## Phase 8 Executable Manager
-
-Phase 8.0 adds a per-game Executable Manager:
-
-- Scans EXE/BAT/CMD/LNK candidates for one selected game instead of scanning the whole library.
-- Separates launch candidates from the effective `games` launch profile used by Wrapper.
-- Prioritizes translation EXE candidates with independent ZH/CN/CHS/SC/中文/简中/汉化/AI/GPT/Claude/DeepSeek-style keywords when requested (case-insensitive for Latin markers).
-- Treats MTool `与工具一同启动.bat` as an MTool template, not as a Direct-mode game executable.
-- Blocks obvious installers, uninstallers, updaters, crash tools and dangerous helpers from automatic selection.
-- Adds an optional versioned VGC MTool Bridge script package using `// @AutoLoad` and `getGameCWD()` for future capability probing; it is not required for cache launch.
-
-Latest Phase 8.0 results:
-
-- `docs/research/phase-8.0-executable-manager-results.md`
+> 发布脚本默认从 `Directory.Build.props` 读取版本号，输出至 `release/VniteGameCache-v<Version>-win-x64.zip`。依赖包版本由根目录 `Directory.Packages.props`（Central Package Management）统一管理。

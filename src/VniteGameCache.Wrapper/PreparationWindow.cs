@@ -77,9 +77,19 @@ internal sealed class FileCoverSource(string coverRoot) : IGameCoverSource
 internal sealed class PreparationWindow : IAsyncDisposable
 {
     private readonly object gate = new();
+    private static int themeInitialized;
     private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private PreparationForm? form;
     private bool closing;
+
+    internal static void EnsureWinFormsThemeInitialized()
+    {
+        if (Interlocked.Exchange(ref themeInitialized, 1) != 0) return;
+        Application.EnableVisualStyles();
+        try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }
+        try { Application.SetHighDpiMode(HighDpiMode.PerMonitorV2); } catch (InvalidOperationException) { }
+        try { Application.SetColorMode(SystemColorMode.System); } catch (InvalidOperationException) { }
+    }
 
     public PreparationWindow(LaunchRequest request, string? databasePath, Action cancel)
     {
@@ -92,6 +102,7 @@ internal sealed class PreparationWindow : IAsyncDisposable
     {
         try
         {
+            EnsureWinFormsThemeInitialized();
             var logRoot = VgcSettingsStore.ResolveLogRoot();
             var localRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT") ?? VgcSettingsStore.LocalAppDataRoot;
             using var window = new PreparationForm(Path.GetFileName(Path.TrimEndingDirectorySeparator(request.WorkingDirectory)), cancel);

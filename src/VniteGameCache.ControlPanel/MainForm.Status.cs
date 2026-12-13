@@ -73,7 +73,7 @@ internal sealed partial class MainForm
             if (string.IsNullOrWhiteSpace(_settingsStatus.Text) || _settingsStatus.Text == "读取中...")
             {
                 _settingsStatus.Text = "读取失败";
-                _settingsStatus.ForeColor = Color.Firebrick;
+                _settingsStatus.ForeColor = ThemeColors.ErrorText;
             }
             _databaseStatus.Text = error.Message;
             _cacheStatus.Text = "未知";

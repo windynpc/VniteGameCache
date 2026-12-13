@@ -88,11 +88,11 @@ internal sealed partial class MainForm
                 _settingsStatus.Text = $"正常；{health.SettingsPath}；更新时间 {health.Settings.UpdatedUtc?.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
                 break;
             case VgcSettingsHealthStatus.Missing:
-                _settingsStatus.ForeColor = Color.DarkOrange;
+                _settingsStatus.ForeColor = ThemeColors.WarningText;
                 _settingsStatus.Text = $"未生成共享配置；启动一次 Vnite 插件后自动创建：{health.SettingsPath}";
                 break;
             default:
-                _settingsStatus.ForeColor = Color.Firebrick;
+                _settingsStatus.ForeColor = ThemeColors.ErrorText;
                 _settingsStatus.Text = $"异常（{health.Status}）；已阻止静默回退：{health.SettingsPath}";
                 break;
         }
