@@ -108,6 +108,14 @@ function stopControlCommands() {
   return inFlight
 }
 
+function nextRequest(prefix) {
+  const root = getCommandsRoot()
+  const pattern = new RegExp('^' + prefix + '(-[a-f0-9]{32})?-request[.]json$', 'i')
+  const queue = fs.readdirSync(root).filter(name => pattern.test(name))
+  if (queue.length > 1) pending = true
+  return path.join(root, queue[0] || prefix + '-request.json')
+}
+
 async function runControlCommandRequest() {
   if (pluginState.autoAdoptRunning || !pluginState.apiRef) {
     return
@@ -132,13 +140,12 @@ async function runControlCommandRequest() {
     return
   }
 
-  const archiveRequestPath = path.join(getCommandsRoot(), 'archive-import-request.json')
+  const archiveRequestPath = nextRequest('archive-import')
   if (fs.existsSync(archiveRequestPath)) {
     const resultPath = path.join(getCommandsRoot(), 'archive-import-result.json')
     let request
     try {
       request = JSON.parse(fs.readFileSync(archiveRequestPath, 'utf8'))
-      fs.rmSync(archiveRequestPath, { force: true })
       pluginState.autoAdoptRunning = true
       const result = await runArchiveImport(request)
       writeCommandResult(resultPath, { ...result, request_id: request.request_id, status: 'complete' })
@@ -149,10 +156,11 @@ async function runControlCommandRequest() {
     } finally {
       pluginState.autoAdoptRunning = false
     }
+    fs.rmSync(archiveRequestPath, { force: true })
     return
   }
 
-  const consistencyRequestPath = path.join(getCommandsRoot(), 'takeover-consistency-request.json')
+  const consistencyRequestPath = nextRequest('takeover-consistency')
   if (fs.existsSync(consistencyRequestPath)) {
     let request = {}
     try {
@@ -163,7 +171,6 @@ async function runControlCommandRequest() {
       return
     }
 
-    fs.rmSync(consistencyRequestPath, { force: true })
     pluginState.autoAdoptRunning = true
     try {
       const apply = request.apply === true && request.dry_run !== true
@@ -190,10 +197,11 @@ async function runControlCommandRequest() {
     } finally {
       pluginState.autoAdoptRunning = false
     }
+    fs.rmSync(consistencyRequestPath, { force: true })
     return
   }
 
-  const clearRequestPath = path.join(getCommandsRoot(), 'clear-takeover-request.json')
+  const clearRequestPath = nextRequest('clear-takeover')
   if (fs.existsSync(clearRequestPath)) {
     const clearResultPath = path.join(getCommandsRoot(), 'clear-takeover-result.json')
     let request = {}
@@ -205,7 +213,6 @@ async function runControlCommandRequest() {
       return
     }
 
-    fs.rmSync(clearRequestPath, { force: true })
     pluginState.autoAdoptRunning = true
     try {
       const apply = request.apply !== false && request.dry_run !== true
@@ -242,10 +249,11 @@ async function runControlCommandRequest() {
     } finally {
       pluginState.autoAdoptRunning = false
     }
+    fs.rmSync(clearRequestPath, { force: true })
     return
   }
 
-  const perGameRequestPath = path.join(getCommandsRoot(), 'per-game-wrapper-request.json')
+  const perGameRequestPath = nextRequest('per-game-wrapper')
   if (fs.existsSync(perGameRequestPath)) {
     const perGameResultPath = path.join(getCommandsRoot(), 'per-game-wrapper-result.json')
     let request = {}
@@ -258,7 +266,6 @@ async function runControlCommandRequest() {
       return
     }
 
-    fs.rmSync(perGameRequestPath, { force: true })
     pluginState.autoAdoptRunning = true
     try {
       const action = String(request.action || '').trim().toLowerCase()
@@ -304,10 +311,11 @@ async function runControlCommandRequest() {
     } finally {
       pluginState.autoAdoptRunning = false
     }
+    fs.rmSync(perGameRequestPath, { force: true })
     return
   }
 
-  const requestPath = path.join(getCommandsRoot(), 'adopt-existing-request.json')
+  const requestPath = nextRequest('adopt-existing')
   if (!fs.existsSync(requestPath)) {
     return
   }
@@ -321,7 +329,6 @@ async function runControlCommandRequest() {
     return
   }
 
-  fs.rmSync(requestPath, { force: true })
   pluginState.autoAdoptRunning = true
   try {
     const maxCount = Number(request.max_count || request.maxCount || 50)
@@ -351,6 +358,7 @@ async function runControlCommandRequest() {
   } finally {
     pluginState.autoAdoptRunning = false
   }
+  fs.rmSync(requestPath, { force: true })
 }
 
 async function runSavePathCommandRequest() {

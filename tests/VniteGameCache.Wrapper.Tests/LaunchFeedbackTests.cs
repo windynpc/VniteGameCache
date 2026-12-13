@@ -51,6 +51,7 @@ public sealed class LaunchFeedbackTests : IDisposable
         history.Record(game.GameId, first.RequestId, timestamp, "MTool", 0, null, successful.Create(first));
         var learned = history.LastSuccess(game.GameId, "MTool");
         Assert.Equal(recipe, learned!.Value.Recipe);
+        Assert.Equal(game.ExecutablePath, LaunchPreflight.Decide(factory, game, VgcLaunchMode.MTool, false, out _)?.Path);
         Assert.Equal(first.RequestId.ToString(), Assert.Single(candidates.ListByGame(game.GameId)).LastLaunchSessionId);
         Assert.Equal(game.ExecutablePath, LaunchRecipeSelection.Select(root, game, [target], VgcLaunchMode.MTool, learned.Value.Recipe)?.Path);
 

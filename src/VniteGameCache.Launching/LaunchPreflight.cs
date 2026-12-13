@@ -8,6 +8,8 @@ public static class LaunchPreflight
     internal static SelectedLaunchEntry? Decide(SqliteConnectionFactory factory, GameRecord game,
         VgcLaunchMode mode, bool refreshed, out IReadOnlyList<GameLaunchCandidateRecord> candidates)
     {
+        candidates = [];
+        if (game.ArgumentsJson.Contains("__VGC_ORIGINAL_SCRIPT_B64=", StringComparison.Ordinal)) return null;
         candidates = new LaunchCandidateRepository(factory).ListByGame(game.GameId);
         var recipe = refreshed ? null : new LaunchHistoryRepository(factory).LastSuccess(game.GameId, mode.ToString())?.Recipe;
         return LaunchRecipeSelection.Select(game.CacheRoot!, game, candidates, mode, recipe);

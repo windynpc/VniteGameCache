@@ -69,6 +69,18 @@ internal sealed partial class MainForm
         }
     }
 
-    private static void WriteAllTextAtomic(string path, string content) =>
-        AtomicFile.WriteAllText(path, content);
+    private static void WriteAllTextAtomic(string path, string content)
+    {
+        const string suffix = "-request.json";
+        if (!path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            AtomicFile.WriteAllText(path, content);
+            return;
+        }
+        try { AtomicFile.WriteAllText(path, content, overwrite: false); }
+        catch (IOException) when (File.Exists(path))
+        {
+            AtomicFile.WriteAllText($"{path[..^suffix.Length]}-{Guid.NewGuid():N}{suffix}", content, overwrite: false);
+        }
+    }
 }
