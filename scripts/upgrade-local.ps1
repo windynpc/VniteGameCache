@@ -58,20 +58,31 @@ function Verify-PackageManifest {
     if ($lines.Count -eq 0) {
         throw "发布包校验清单为空：$manifestPath"
     }
+    $script:expected = @{}
     foreach ($line in $lines) {
         if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') {
             throw "校验清单格式非法：$line"
         }
-        $expected = $Matches[1].ToUpperInvariant()
+        $digest = $Matches[1].ToUpperInvariant()
         $rel = $Matches[2]
+        $rel = $rel.Replace('\\','/')
+        if ($rel -match '(^/|:|(^|/)\.\.(/|$))' -or $script:expected.ContainsKey($rel)) { throw 'Invalid manifest path' }
+        $script:expected[$rel] = $digest
         $full = Join-Path $Root $rel
         if (-not (Test-Path -LiteralPath $full)) {
             throw "发布包缺少文件：$rel"
         }
         $actual = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToUpperInvariant()
-        if ($actual -ne $expected) {
-            throw "发布包校验失败：$rel（预期 $expected，实际 $actual）"
+        if ($actual -ne $digest) {
+            throw "发布包校验失败：$rel（预期 $digest，实际 $actual）"
         }
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $Root -File -Recurse -Force) {
+        $relative = [IO.Path]::GetRelativePath($Root,$file.FullName).Replace('\','/')
+        if ($relative -ne 'SHA256SUMS.txt' -and !$script:expected.ContainsKey($relative)) { throw "Unlisted $relative" }
+    }
+    foreach ($required in 'bin/VGC.Launcher.exe','bin/VniteGameCache.Launching.dll','bin/VniteGameCache.Agent.exe','bin/VniteGameCache.Wrapper.exe','bin/VniteGameCache.ControlPanel.exe','plugin/index.js','plugin/manifest.json','plugin/lib/commands.js') {
+        if (!$script:expected.ContainsKey($required)) { throw "Missing $required" }
     }
     return $lines.Count
 }
@@ -135,38 +146,6 @@ function Get-SameBuildRuntimeEntries {
     }
 }
 
-function Swap-DirectoryAtomic {
-    param([string]$SourceDir, [string]$TargetDir)
-    $parent = Split-Path -Parent $TargetDir
-    New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    $token = [guid]::NewGuid().ToString('N')
-    $stage = Join-Path $parent (".vgc-upgrade-stage-$token")
-    $previous = Join-Path $parent (".vgc-upgrade-prev-$token")
-    $existed = Test-Path -LiteralPath $TargetDir
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
-    try {
-        Copy-Item -Path (Join-Path $SourceDir '*') -Destination $stage -Recurse -Force
-        if ($existed) {
-            [System.IO.Directory]::Move($TargetDir, $previous)
-        }
-        try {
-            [System.IO.Directory]::Move($stage, $TargetDir)
-        } catch {
-            if ($existed -and -not (Test-Path -LiteralPath $TargetDir) -and (Test-Path -LiteralPath $previous)) {
-                [System.IO.Directory]::Move($previous, $TargetDir)
-            }
-            throw
-        }
-        if ($existed -and (Test-Path -LiteralPath $previous)) {
-            Remove-Item -LiteralPath $previous -Recurse -Force
-        }
-    } finally {
-        if (Test-Path -LiteralPath $stage) {
-            Remove-Item -LiteralPath $stage -Recurse -Force
-        }
-    }
-}
-
 $DeployRoot = Assert-SafeNonRoot -PathValue $DeployRoot -Label 'DeployRoot'
 $DataRoot = Assert-SafeNonRoot -PathValue $DataRoot -Label 'DataRoot'
 
@@ -190,115 +169,95 @@ $backupRoot = Join-Path $DeployRoot "update-backups\$BackupTag"
 $runtimeRoot = Join-Path $DataRoot 'runtime'
 $runtimeReleaseDir = Join-Path $runtimeRoot "releases\$($runtimeSpec.BuildHash)"
 $pointerPath = Join-Path $runtimeRoot 'current.json'
-$dbPath = Join-Path $DataRoot 'data\vnite-game-cache.db'
 
-Write-Host "发布包校验通过：$manifestCount 项（$PackageRoot）"
-Write-Host "目标部署根：$DeployRoot"
-Write-Host "目标数据根：$DataRoot"
-Write-Host "共享运行时版本：$($runtimeSpec.BuildHash)（$($runtimeSpec.Entries.Count) 个文件）"
-Write-Host "备份目录：$backupRoot"
-
-if ($PSCmdlet.ShouldProcess($backupRoot, '备份现有数据库、bin、plugin 与 runtime/current.json')) {
-    New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
-    if (Test-Path -LiteralPath $dbPath) {
-        $dbBackupDir = Join-Path $backupRoot 'data'
-        New-Item -ItemType Directory -Path $dbBackupDir -Force | Out-Null
-        Copy-Item -LiteralPath $dbPath -Destination (Join-Path $dbBackupDir 'vnite-game-cache.db') -Force
-        foreach ($sidecar in @('-wal', '-shm')) {
-            if (Test-Path -LiteralPath ($dbPath + $sidecar)) {
-                Copy-Item -LiteralPath ($dbPath + $sidecar) -Destination (Join-Path $dbBackupDir ("vnite-game-cache.db$sidecar")) -Force
-            }
-        }
-    }
-    if (Test-Path -LiteralPath $targetBin) {
-        Copy-Item -LiteralPath $targetBin -Destination (Join-Path $backupRoot 'bin') -Recurse -Force
-    }
-    if (Test-Path -LiteralPath $targetPlugin) {
-        Copy-Item -LiteralPath $targetPlugin -Destination (Join-Path $backupRoot 'plugin') -Recurse -Force
-    }
-    if (Test-Path -LiteralPath $pointerPath) {
-        Copy-Item -LiteralPath $pointerPath -Destination (Join-Path $backupRoot 'current.json') -Force
-    }
-    if (-not $SkipVnitePlugin -and (Test-Path -LiteralPath $VnitePluginRoot)) {
-        Copy-Item -LiteralPath $VnitePluginRoot -Destination (Join-Path $backupRoot 'vnite-plugin') -Recurse -Force
+if ($BackupTag -notmatch '^[a-zA-Z0-9_-]+$' -or (Test-Path -LiteralPath $backupRoot)) { throw 'Invalid or reused backup tag' }
+if (!$SkipVnitePlugin) { $VnitePluginRoot = Assert-SafeNonRoot $VnitePluginRoot 'plugin' }
+if (!$PSCmdlet.ShouldProcess($DeployRoot,'Backup, stage, verify and activate VGC')) { return }
+New-Item -ItemType Directory -Path $backupRoot | Out-Null
+$lease = [IO.File]::Open((Join-Path $DeployRoot '.upgrade.lock'),'OpenOrCreate','ReadWrite','None')
+$changes = [Collections.Generic.List[object]]::new()
+$manifest = [Collections.Generic.List[string]]::new()
+$oldRoot = $env:VGC_DATA_ROOT
+function Check-Tree($path) {
+    foreach ($file in (Get-ChildItem -LiteralPath $path -Force -Recurse)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unsafe link $file" }
     }
 }
-
-if ($PSCmdlet.ShouldProcess($runtimeReleaseDir, '发布内容寻址共享运行时并原子切换 runtime/current.json')) {
-    $releasesRoot = Join-Path $runtimeRoot 'releases'
-    New-Item -ItemType Directory -Path $releasesRoot -Force | Out-Null
-    if (-not (Test-Path -LiteralPath $runtimeReleaseDir)) {
-        $stageRuntime = Join-Path $releasesRoot ('.stage-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $stageRuntime -Force | Out-Null
+function Stage-Tree($name,$target,$entries,$immutable) {
+    $stage = "$target.stage-$BackupTag"
+    $old = "$target.previous-$BackupTag"
+    $backup = Join-Path $backupRoot $name
+    $exists = Test-Path -LiteralPath $target
+    if ((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $old)) { throw 'Stale upgrade staging' }
+    if ($exists) {
+        if ((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe target' }
+        Check-Tree $target
+        Copy-Item -LiteralPath $target -Destination $backup -Recurse -Force
+    }
+    if ($immutable -and $exists) {
+        if (@(Get-ChildItem -LiteralPath $target -File -Force -Recurse).Count -ne $entries.Count) { throw 'Invalid runtime set' }
+        $stage = $target
+    } else {
+        $changes.Add([pscustomobject]@{Target=$target;Stage=$stage;Old=$old;Installed=$false;Moved=$false;Entries=$entries})
+        if ($exists) { Copy-Item -LiteralPath $backup -Destination $stage -Recurse -Force }
+        else { New-Item -ItemType Directory -Path $stage -Force | Out-Null }
+    }
+    foreach ($entry in $entries) {
+        $dest = Join-Path $stage $entry.Rel
+        if ($stage -ne $target) {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest)) | Out-Null
+            Copy-Item -LiteralPath $entry.Source -Destination $dest -Force
+        }
+        if ((Get-FileHash -LiteralPath $dest).Hash -ne $entry.Sha) { throw "Stage mismatch $dest" }
+        $manifest.Add("$($entry.Sha)  $name/$($entry.Rel)")
+    }
+}
+function Package-Entries($prefix) {
+    foreach ($rel in $expected.Keys) {
+        if ($rel.StartsWith("$prefix/")) {
+            [pscustomobject]@{Rel=$rel.Substring($prefix.Length+1);Source=(Join-Path $PackageRoot $rel);Sha=$expected[$rel]}
+        }
+    }
+}
+$local = Join-Path $currentRoot "SHA256SUMS.local-$BackupTag.txt"
+$tmp = "$pointerPath.$BackupTag.tmp"
+try {
+    $env:VGC_DATA_ROOT = $DataRoot
+    & (Join-Path $packageBin 'VniteGameCache.Agent.exe') upgrade-backup (Join-Path $backupRoot 'database.db')
+    if ($LASTEXITCODE) { throw 'Online backup failed' }
+    if (Test-Path -LiteralPath $pointerPath) { Copy-Item -LiteralPath $pointerPath -Destination $backupRoot }
+    Stage-Tree runtime $runtimeReleaseDir $runtimeSpec.Entries $true
+    Stage-Tree bin $targetBin @(Package-Entries bin) $false
+    Stage-Tree plugin $targetPlugin @(Package-Entries plugin) $false
+    if (!$SkipVnitePlugin) { Stage-Tree host $VnitePluginRoot @(Package-Entries plugin) $false }
+    $bytes = [Text.Encoding]::ASCII.GetBytes(('{"build":"' + $runtimeSpec.BuildHash + '"}'))
+    if ($bytes.Length -ne 76) { throw 'Invalid pointer' }
+    [IO.File]::WriteAllBytes($tmp,$bytes)
+    $manifest.Add("$((Get-FileHash -LiteralPath $tmp).Hash)  current.json")
+    foreach ($change in $changes) {
+        if (Test-Path -LiteralPath $change.Target) {
+            [IO.Directory]::Move($change.Target,$change.Old)
+            $change.Moved = $true
+        }
+        [IO.Directory]::Move($change.Stage,$change.Target)
+        $change.Installed = $true
+        foreach ($entry in $change.Entries) {
+            if ((Get-FileHash -LiteralPath (Join-Path $change.Target $entry.Rel)).Hash -ne $entry.Sha) { throw 'Installation mismatch' }
+        }
+    }
+    [IO.File]::WriteAllLines($local,$manifest)
+    [IO.File]::Move($tmp,$pointerPath,$true)
+} catch {
+    for ($i=$changes.Count-1; $i -ge 0; $i--) {
+        $change=$changes[$i]
         try {
-            foreach ($entry in $runtimeSpec.Entries) {
-                $destFile = Join-Path $stageRuntime ($entry.Rel.Replace('/', '\'))
-                New-Item -ItemType Directory -Path (Split-Path -Parent $destFile) -Force | Out-Null
-                Copy-Item -LiteralPath $entry.Source -Destination $destFile -Force
-                $actual = (Get-FileHash -LiteralPath $destFile -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($actual -ne $entry.Sha) {
-                    throw "共享运行时文件校验失败：$($entry.Rel)"
-                }
-            }
-            [System.IO.Directory]::Move($stageRuntime, $runtimeReleaseDir)
-        } finally {
-            if (Test-Path -LiteralPath $stageRuntime) {
-                Remove-Item -LiteralPath $stageRuntime -Recurse -Force
-            }
-        }
+            if ($change.Installed) { [IO.Directory]::Move($change.Target,$change.Stage) }
+            if ($change.Moved) { [IO.Directory]::Move($change.Old,$change.Target) }
+        } catch { Write-Warning "Rollback requires review: $($change.Target) $_" }
     }
-
-    $pointerJson = "{`"build`":`"$($runtimeSpec.BuildHash)`"}"
-    $pointerBytes = [System.Text.Encoding]::ASCII.GetBytes($pointerJson)
-    if ($pointerBytes.Length -ne 76) {
-        throw "runtime/current.json 长度异常：$($pointerBytes.Length) 字节（要求精确 76 字节 ASCII）"
-    }
-    $tempPointer = "$pointerPath.$([guid]::NewGuid().ToString('N')).tmp"
-    try {
-        [System.IO.File]::WriteAllBytes($tempPointer, $pointerBytes)
-        [System.IO.File]::Move($tempPointer, $pointerPath, $true)
-    } finally {
-        if (Test-Path -LiteralPath $tempPointer) {
-            Remove-Item -LiteralPath $tempPointer -Force
-        }
-    }
-
-    $readBack = [System.IO.File]::ReadAllBytes($pointerPath)
-    if ($readBack.Length -ne 76 -or [System.Text.Encoding]::ASCII.GetString($readBack) -ne $pointerJson) {
-        throw 'runtime/current.json 回读校验失败。'
-    }
+    throw
+} finally {
+    $env:VGC_DATA_ROOT=$oldRoot
+    $lease.Dispose()
 }
-
-if ($PSCmdlet.ShouldProcess($currentRoot, '原子切换 dist/current/bin 与 dist/current/plugin')) {
-    Swap-DirectoryAtomic -SourceDir $packageBin -TargetDir $targetBin
-    Swap-DirectoryAtomic -SourceDir $packagePlugin -TargetDir $targetPlugin
-}
-
-if (-not $SkipVnitePlugin) {
-    if ($PSCmdlet.ShouldProcess($VnitePluginRoot, '安装并校验 Vnite 插件')) {
-        $installScript = Join-Path $PackageRoot 'scripts\install-vnite-plugin.ps1'
-        & $installScript -VnitePluginRoot $VnitePluginRoot
-    }
-}
-
-$deployManifest = Join-Path $currentRoot "SHA256SUMS.local-$BackupTag.txt"
-if ($PSCmdlet.ShouldProcess($deployManifest, '生成并回读复验独立部署校验清单')) {
-    $lines = [System.Collections.Generic.List[string]]::new()
-    foreach ($sub in @('bin', 'plugin')) {
-        $subRoot = Join-Path $currentRoot $sub
-        foreach ($file in (Get-ChildItem -LiteralPath $subRoot -Recurse -File | Sort-Object FullName)) {
-            $rel = $file.FullName.Substring($currentRoot.Length + 1).Replace('\', '/')
-            $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-            $lines.Add("$hash  $rel")
-        }
-    }
-    [System.IO.File]::WriteAllLines($deployManifest, $lines, [System.Text.UTF8Encoding]::new($false))
-
-    # Re-read and verify every entry in the local deployment manifest.
-    foreach ($line in Get-Content -LiteralPath $deployManifest -Encoding UTF8) {
-        if ($line -notmatch '^([A-Fa-f0-9]{64})  (.+)$') { throw "部署清单格式异常：$line" }
-        $actual = (Get-FileHash -LiteralPath (Join-Path $currentRoot $Matches[2]) -Algorithm SHA256).Hash
-        if ($actual -ne $Matches[1]) { throw "部署清单回读失配：$($Matches[2])" }
-    }
-    Write-Host "本机原子升级完成：部署清单 $($lines.Count) 项全部复验通过（$deployManifest）。" -ForegroundColor Green
-}
+Write-Host "Verified $manifestCount package files and $($manifest.Count) deployment entries"

@@ -9,6 +9,15 @@ public static partial class AgentProgram
 {
     public static async Task<int> MainAsync(string[] args)
     {
+        if (args is ["upgrade-backup", var destination])
+        {
+            var database = VgcSettingsStore.ResolveDatabasePath();
+            if (File.Exists(database)) SqliteMaintenance.BackupOnline(database, destination);
+            else if (File.Exists(VgcSettingsStore.LoadWithDiagnostics().SettingsPath) ||
+                     !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VGC_DB_PATH")))
+                throw new FileNotFoundException("Configured database is missing");
+            return 0;
+        }
         if (args.Length >= 2 && args[0] == "playnite") return PlayniteCommand(args);
         if (args.Length > 0 && args[0] is "zscripter-export" or "zscripter-export-preview")
             return await ZScripterExportCliAsync(args);
