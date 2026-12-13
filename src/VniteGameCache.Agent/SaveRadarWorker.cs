@@ -9,13 +9,15 @@ internal static class SaveRadarWorker
 {
     public static async Task RunAsync(string gameId, string databasePath)
     {
-        var resultPath = SaveRadar.ResultPath(gameId);
+        var resultPath = TryResultPath(gameId);
         try
         {
-            var factory = new SqliteConnectionFactory(new DatabaseOptions(databasePath, 100, ReadOnly: true));
+            var factory = new SqliteConnectionFactory(new DatabaseOptions(databasePath, 1500, ReadOnly: true));
             var games = new GameRepository(factory);
             var game = games.GetById(gameId) ?? games.GetByVniteGameId(gameId);
             if (game is null || string.IsNullOrWhiteSpace(game.CacheRoot)) return;
+            var internalId = game.GameId;
+            resultPath = SaveRadar.ResultPath(internalId);
             var engines = EngineFingerprint.FromIndex(factory, game.GameId).Candidates.Select(candidate => candidate.Engine);
             var external = games.Bindings(game.GameId).FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed");
             var coverage = external is null ? null : SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(external.ExternalId));
@@ -64,7 +66,7 @@ internal static class SaveRadarWorker
                 else skipped = true;
             }
             var diagnostic = skipped ? "部分路径无法安全读取或超出扫描上限" : null;
-            try { diagnostic = await SnapshotAsync(gameId, game, factory, started, ended) ?? diagnostic; }
+            try { diagnostic = await SnapshotAsync(internalId, game, factory, started, ended) ?? diagnostic; }
             catch (Exception error) when (IsFileError(error) || error is PersistenceException or Microsoft.Data.Sqlite.SqliteException)
             {
                 diagnostic = $"自动快照已跳过（{error.GetType().Name}）";
@@ -75,9 +77,18 @@ internal static class SaveRadarWorker
         }
         catch (Exception error)
         {
-            try { SaveRadar.Write(resultPath, new RadarResult(DateTimeOffset.UtcNow, [], $"存档雷达跳过（{error.GetType().Name}）")); }
-            catch (Exception) { }
+            if (resultPath is not null)
+            {
+                try { SaveRadar.Write(resultPath, new RadarResult(DateTimeOffset.UtcNow, [], $"存档雷达跳过（{error.GetType().Name}）")); }
+                catch (Exception) { }
+            }
         }
+    }
+
+    private static string? TryResultPath(string gameId)
+    {
+        try { return SaveRadar.ResultPath(gameId); }
+        catch (Exception) { return null; }
     }
 
     private static async Task<string?> SnapshotAsync(string gameId, GameRecord game, SqliteConnectionFactory factory,
@@ -91,15 +102,18 @@ internal static class SaveRadarWorker
 
         var bindings = new GameRepository(factory).Bindings(game.GameId);
         var earliest = ended.AddSeconds(-2) > started ? ended.AddSeconds(-2) : started;
-        var status = SaveCoverage.Unknown;
-        for (var i = 0; i < 12; i++)
+        var status = bindings.Count == 0 ? SaveCoverage.NotCovered : SaveCoverage.Unknown;
+        if (bindings.Count > 0)
         {
-            // Until an adapter supplies a verified report, its coverage remains unknown.
-            var reports = bindings.Select(b => b.IsDefaultVnite && b.State == "Managed"
-                ? SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(b.ExternalId)) : null);
-            status = SaveRadar.AggregateCoverage(profile.ResolvedPath, reports, earliest, DateTimeOffset.UtcNow);
-            if (status != SaveCoverage.Unknown || bindings.Count == 0) break;
-            await Task.Delay(150);
+            for (var i = 0; i < 12; i++)
+            {
+                // Until an adapter supplies a verified report, its coverage remains unknown.
+                var reports = bindings.Select(b => b.IsDefaultVnite && b.State == "Managed"
+                    ? SaveRadar.Read<NativeSaveCoverage>(SaveRadar.CoveragePath(b.ExternalId)) : null);
+                status = SaveRadar.AggregateCoverage(profile.ResolvedPath, reports, earliest, DateTimeOffset.UtcNow);
+                if (status != SaveCoverage.Unknown) break;
+                await Task.Delay(150);
+            }
         }
         if (status != SaveCoverage.NotCovered) return "自动快照已跳过（前端覆盖重叠或未知）";
         // Use a separate lock and avoid entering the game's launch lock.

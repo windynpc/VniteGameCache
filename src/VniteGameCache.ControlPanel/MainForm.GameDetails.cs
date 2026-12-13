@@ -159,7 +159,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private static string RadarId(string vniteId, string gameId) => Guid.TryParse(vniteId, out _) ? vniteId : gameId;
+    internal static string RadarId(string vniteId, string gameId) => !string.IsNullOrWhiteSpace(gameId) ? gameId : vniteId;
 
     private static string DescribeSaveRadar(string vniteId, string gameId)
     {

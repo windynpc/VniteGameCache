@@ -15,8 +15,8 @@ internal sealed partial class MainForm
             return;
         }
 
-        var savePaths = ReadVniteSavePaths(row.GameId);
-        var requestedVnitePathWrite = false;
+        var vniteGameId = !string.IsNullOrWhiteSpace(row.VniteId) ? row.VniteId : null;
+        var savePaths = vniteGameId is not null ? ReadVniteSavePaths(vniteGameId) : [];
         var targetPath = savePaths.Count switch
         {
             0 => ChooseNewSaveTarget(row),
@@ -24,12 +24,6 @@ internal sealed partial class MainForm
             _ => ChooseSaveTarget(savePaths)
         };
         if (string.IsNullOrWhiteSpace(targetPath)) return;
-
-        if (savePaths.Count == 0)
-        {
-            RequestAppendVniteSavePath(row.GameId, targetPath);
-            requestedVnitePathWrite = true;
-        }
 
         using var dialog = new FolderBrowserDialog
         {
@@ -62,6 +56,12 @@ internal sealed partial class MainForm
                 null,
                 true));
             var result = service.Import(profile.SaveProfileId, dialog.SelectedPath);
+            var requestedVnitePathWrite = false;
+            if (savePaths.Count == 0 && vniteGameId is not null)
+            {
+                RequestAppendVniteSavePath(vniteGameId, targetPath);
+                requestedVnitePathWrite = true;
+            }
             var vnitePathMessage = requestedVnitePathWrite
                 ? "\n已请求插件把目标目录追加写入 Vnite 存档路径；Vnite 正在运行时通常 10 秒内生效。"
                 : "";

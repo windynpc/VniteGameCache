@@ -1,0 +1,204 @@
+using System.Diagnostics;
+using Microsoft.Data.Sqlite;
+using VniteGameCache.Caching;
+using VniteGameCache.Persistence;
+
+namespace VniteGameCache.Agent.Tests;
+
+public sealed class SaveRadarWorkerTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "vgc-save-radar-worker-" + Guid.NewGuid().ToString("N"));
+
+    public SaveRadarWorkerTests()
+    {
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Standalone_game_without_frontend_bindings_runs_auto_snapshot_instead_of_unknown_skip()
+    {
+        var dataRoot = Path.Combine(_root, "data-root");
+        var dbPath = Path.Combine(_root, "standalone.db");
+        var cacheRoot = Path.Combine(_root, "cache", "game");
+        var saveDir = Path.Combine(cacheRoot, "save");
+        Directory.CreateDirectory(saveDir);
+        File.WriteAllText(Path.Combine(saveDir, "slot1.sav"), "standalone-save-v1");
+
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(dbPath));
+        new MigrationRunner(factory).Initialize();
+        var gameId = Guid.NewGuid().ToString("D");
+        new GameRepository(factory).Create(new GameRecord
+        {
+            GameId = gameId,
+            DisplayName = "Standalone Game",
+            SourceRoot = Path.Combine(_root, "source"),
+            CacheRoot = cacheRoot,
+            ExecutablePath = Path.Combine(_root, "source", "Game.exe"),
+            WorkingDirectory = Path.Combine(_root, "source"),
+            CacheStatus = CacheStatus.Ready
+        });
+
+        var profile = new SaveProfileService(factory).AddOrUpdate(new SaveProfileCreateRequest(
+            gameId,
+            "Save",
+            SaveProfileSourceType.Absolute,
+            saveDir,
+            Path.Combine(_root, "backups"),
+            true));
+
+        var prevDataRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", dataRoot);
+            SaveRadar.Write(SaveRadar.OptionsPath(gameId), new RadarProfileOptions(profile.SaveProfileId, Keep: 3));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", prevDataRoot);
+        }
+
+        await RunWorkerAsync(gameId, dbPath, dataRoot, () =>
+        {
+            File.WriteAllText(Path.Combine(saveDir, "slot2.sav"), "standalone-save-v2");
+        });
+
+        var resultPath = Path.Combine(dataRoot, "save-radar", $"{Guid.Parse(gameId):D}.result.json");
+        Assert.True(File.Exists(resultPath), $"Expected radar result at {resultPath}");
+        var result = SaveRadar.Read<RadarResult>(resultPath);
+        Assert.NotNull(result);
+        Assert.DoesNotContain("前端覆盖重叠或未知", result.Diagnostic ?? string.Empty);
+
+        string snapshotDir;
+        var prevRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", dataRoot);
+            snapshotDir = SaveRadar.SnapshotRoot(profile.SaveProfileId);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", prevRoot);
+        }
+        Assert.True(Directory.Exists(snapshotDir), $"Expected snapshot directory at {snapshotDir}");
+        Assert.NotEmpty(Directory.GetFiles(snapshotDir, "*.zip"));
+    }
+
+    [Fact]
+    public async Task SaveRadarWorker_uses_internal_game_id_when_vnite_id_differs_and_skips_when_vnite_coverage_unknown()
+    {
+        var dataRoot = Path.Combine(_root, "data-root-vnite");
+        var dbPath = Path.Combine(_root, "vnite.db");
+        var cacheRoot = Path.Combine(_root, "cache-vnite", "game");
+        var saveDir = Path.Combine(cacheRoot, "save");
+        Directory.CreateDirectory(saveDir);
+        File.WriteAllText(Path.Combine(saveDir, "slot1.sav"), "vnite-save-v1");
+
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(dbPath));
+        new MigrationRunner(factory).Initialize();
+        var internalId = Guid.NewGuid().ToString("D");
+        var externalVniteId = Guid.NewGuid().ToString("D");
+        Assert.NotEqual(internalId, externalVniteId);
+
+        new GameRepository(factory).Create(new GameRecord
+        {
+            GameId = internalId,
+            VniteGameId = externalVniteId,
+            DisplayName = "Vnite Bound Game",
+            SourceRoot = Path.Combine(_root, "source-v"),
+            CacheRoot = cacheRoot,
+            ExecutablePath = Path.Combine(_root, "source-v", "Game.exe"),
+            WorkingDirectory = Path.Combine(_root, "source-v"),
+            CacheStatus = CacheStatus.Ready
+        });
+
+        using (var conn = factory.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO game_frontend_bindings (frontend, frontend_instance, external_game_id, game_id, binding_state)
+                VALUES ('vnite', 'default', $ext, $id, 'Managed');
+                """;
+            cmd.Parameters.AddWithValue("$ext", externalVniteId);
+            cmd.Parameters.AddWithValue("$id", internalId);
+            cmd.ExecuteNonQuery();
+        }
+
+        var profile = new SaveProfileService(factory).AddOrUpdate(new SaveProfileCreateRequest(
+            internalId,
+            "Save",
+            SaveProfileSourceType.Absolute,
+            saveDir,
+            Path.Combine(_root, "backups-v"),
+            true));
+
+        var prevDataRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", dataRoot);
+            SaveRadar.Write(SaveRadar.OptionsPath(internalId), new RadarProfileOptions(profile.SaveProfileId, Keep: 3));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VGC_DATA_ROOT", prevDataRoot);
+        }
+
+        // Invoke worker using the external Vnite ID; worker must resolve and write under internalId.
+        await RunWorkerAsync(externalVniteId, dbPath, dataRoot, () =>
+        {
+            File.WriteAllText(Path.Combine(saveDir, "slot2.sav"), "vnite-save-v2");
+        });
+
+        var internalResultPath = Path.Combine(dataRoot, "save-radar", $"{Guid.Parse(internalId):D}.result.json");
+        var externalResultPath = Path.Combine(dataRoot, "save-radar", $"{Guid.Parse(externalVniteId):D}.result.json");
+        Assert.True(File.Exists(internalResultPath), "Result must be written under internal gameId");
+        Assert.False(File.Exists(externalResultPath), "Result must not be written under external Vnite ID");
+        var result = SaveRadar.Read<RadarResult>(internalResultPath);
+        Assert.NotNull(result);
+        Assert.Contains("前端覆盖重叠或未知", result.Diagnostic ?? string.Empty);
+    }
+
+    private static async Task RunWorkerAsync(string gameIdArg, string dbPath, string dataRoot, Action duringSession)
+    {
+        var agentDll = typeof(AgentProgram).Assembly.Location;
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.Environment["VGC_DATA_ROOT"] = dataRoot;
+        psi.ArgumentList.Add(agentDll);
+        psi.ArgumentList.Add("save-radar-worker");
+        psi.ArgumentList.Add("--game-id");
+        psi.ArgumentList.Add(gameIdArg);
+        psi.ArgumentList.Add("--db-path");
+        psi.ArgumentList.Add(dbPath);
+
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start save-radar-worker");
+        var readyLine = await process.StandardOutput.ReadLineAsync();
+        Assert.Equal("ready", readyLine);
+
+        var started = DateTimeOffset.UtcNow;
+        await Task.Delay(50);
+        duringSession();
+        await Task.Delay(50);
+        var ended = DateTimeOffset.UtcNow;
+
+        await process.StandardInput.WriteLineAsync($"{started.UtcTicks} {ended.UtcTicks}");
+        await process.StandardInput.FlushAsync();
+        process.StandardInput.Close();
+        await process.WaitForExitAsync();
+        Assert.Equal(0, process.ExitCode);
+    }
+}

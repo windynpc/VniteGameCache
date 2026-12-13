@@ -162,6 +162,8 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
     public SaveImportResult Import(string saveProfileId, string inputPath)
     {
         var profile = GetProfile(saveProfileId);
+        using var gameLock = RuntimeGameLock.TryAcquire(profile.GameId)
+            ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", $"Cannot import saves while game is running: {profile.GameId}");
         var backup = Backup(saveProfileId, SaveBackupType.BeforeImport, "Automatic backup before manual import.");
         var imported = ImportInto(profile.ResolvedPath, inputPath);
         return new SaveImportResult("imported", backup, imported);
@@ -172,6 +174,8 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         var backupRepository = new SaveBackupRepository(factory);
         var backup = backupRepository.GetById(backupId) ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "backup_not_found", $"Backup not found: {backupId}");
         var profile = GetProfile(backup.SaveProfileId);
+        using var gameLock = RuntimeGameLock.TryAcquire(profile.GameId)
+            ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", $"Cannot restore saves while game is running: {profile.GameId}");
         var preRestore = Backup(profile.SaveProfileId, SaveBackupType.BeforeRestore, $"Automatic backup before restoring {backupId}.");
         ImportInto(profile.ResolvedPath, backup.BackupPath);
         new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow);
@@ -245,45 +249,208 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
     private static long ImportInto(string targetPath, string inputPath)
     {
-        Directory.CreateDirectory(targetPath);
-        if (File.Exists(inputPath) && Path.GetExtension(inputPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            var count = 0L;
-            using var archive = ZipFile.OpenRead(inputPath);
-            foreach (var entry in archive.Entries)
-            {
-                if (string.IsNullOrWhiteSpace(entry.Name)) continue;
-                var destination = Path.GetFullPath(Path.Combine(targetPath, entry.FullName));
-                var root = Path.GetFullPath(targetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new CacheException(CacheResultStatus.InvalidCachePath, "zip_path_escape", $"ZIP entry escapes target path: {entry.FullName}");
-                }
+        var fullTarget = Path.GetFullPath(targetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var parent = Path.GetDirectoryName(fullTarget)
+            ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "invalid_target_path", $"Cannot resolve parent directory: {targetPath}");
+        Directory.CreateDirectory(parent);
 
-                Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? targetPath);
-                entry.ExtractToFile(destination, overwrite: true);
-                count++;
+        if (File.Exists(fullTarget))
+        {
+            return ImportSingleFileAtomic(fullTarget, inputPath);
+        }
+
+        if (Directory.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new CacheException(CacheResultStatus.InvalidCachePath, "target_is_reparse_point", $"Target save directory is a reparse point: {fullTarget}");
+        }
+
+        var token = Guid.NewGuid().ToString("N");
+        var stage = Path.Combine(parent, $".vgc-save-stage-{token}");
+        var previous = Path.Combine(parent, $".vgc-save-previous-{token}");
+        Directory.CreateDirectory(stage);
+        try
+        {
+            long count;
+            if (File.Exists(inputPath) && Path.GetExtension(inputPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                count = ExtractZipToStage(inputPath, stage);
+            }
+            else if (Directory.Exists(inputPath))
+            {
+                count = CopyDirectoryToStage(inputPath, stage);
+            }
+            else
+            {
+                throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
+            }
+
+            var hadExisting = Directory.Exists(fullTarget);
+            if (hadExisting)
+            {
+                Directory.Move(fullTarget, previous);
+            }
+
+            try
+            {
+                Directory.Move(stage, fullTarget);
+            }
+            catch
+            {
+                if (hadExisting && !Directory.Exists(fullTarget) && Directory.Exists(previous))
+                {
+                    Directory.Move(previous, fullTarget);
+                }
+                throw;
+            }
+
+            if (hadExisting && Directory.Exists(previous))
+            {
+                DeleteDirectoryClearingReadOnly(previous);
             }
 
             return count;
         }
-
-        if (Directory.Exists(inputPath))
+        finally
         {
-            var count = 0L;
-            foreach (var file in Directory.EnumerateFiles(inputPath, "*", SearchOption.AllDirectories))
+            if (Directory.Exists(stage))
             {
+                DeleteDirectoryClearingReadOnly(stage);
+            }
+        }
+    }
+
+    private static long ImportSingleFileAtomic(string fullTarget, string inputPath)
+    {
+        if ((File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new CacheException(CacheResultStatus.InvalidCachePath, "target_is_reparse_point", $"Target save file is a reparse point: {fullTarget}");
+        }
+
+        var parent = Path.GetDirectoryName(fullTarget)!;
+        var token = Guid.NewGuid().ToString("N");
+        var stageFile = Path.Combine(parent, $".vgc-save-file-stage-{token}.tmp");
+        var backupFile = Path.Combine(parent, $".vgc-save-file-previous-{token}.tmp");
+        try
+        {
+            if (File.Exists(inputPath) && Path.GetExtension(inputPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                using var archive = ZipFile.OpenRead(inputPath);
+                var fileEntries = archive.Entries.Where(e => !string.IsNullOrWhiteSpace(e.Name)).ToList();
+                if (fileEntries.Count != 1)
+                {
+                    throw new CacheException(CacheResultStatus.InvalidCachePath, "single_file_zip_mismatch", $"Expected 1 file in ZIP for single-file save profile, found {fileEntries.Count}.");
+                }
+                fileEntries[0].ExtractToFile(stageFile, overwrite: true);
+            }
+            else if (File.Exists(inputPath))
+            {
+                File.Copy(inputPath, stageFile, overwrite: true);
+            }
+            else
+            {
+                throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
+            }
+
+            File.Move(fullTarget, backupFile, overwrite: true);
+            try
+            {
+                File.Move(stageFile, fullTarget, overwrite: true);
+            }
+            catch
+            {
+                if (!File.Exists(fullTarget) && File.Exists(backupFile))
+                {
+                    File.Move(backupFile, fullTarget, overwrite: true);
+                }
+                throw;
+            }
+
+            if (File.Exists(backupFile))
+            {
+                File.Delete(backupFile);
+            }
+            return 1;
+        }
+        finally
+        {
+            if (File.Exists(stageFile))
+            {
+                File.Delete(stageFile);
+            }
+        }
+    }
+
+    private static long ExtractZipToStage(string zipPath, string stageRoot)
+    {
+        var count = 0L;
+        var normalizedRoot = Path.GetFullPath(stageRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Name)) continue;
+            var destination = Path.GetFullPath(Path.Combine(stageRoot, entry.FullName));
+            if (!destination.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new CacheException(CacheResultStatus.InvalidCachePath, "zip_path_escape", $"ZIP entry escapes target path: {entry.FullName}");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? stageRoot);
+            entry.ExtractToFile(destination, overwrite: true);
+            count++;
+        }
+        return count;
+    }
+
+    private static long CopyDirectoryToStage(string inputPath, string stageRoot)
+    {
+        if ((File.GetAttributes(inputPath) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new CacheException(CacheResultStatus.InvalidCachePath, "input_is_reparse_point", $"Import source directory is a reparse point: {inputPath}");
+        }
+
+        var count = 0L;
+        var pending = new Stack<string>();
+        pending.Push(inputPath);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            foreach (var dir in Directory.EnumerateDirectories(current))
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new CacheException(CacheResultStatus.InvalidCachePath, "input_contains_reparse_point", $"Import source contains reparse point: {dir}");
+                }
+                pending.Push(dir);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(current))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new CacheException(CacheResultStatus.InvalidCachePath, "input_contains_reparse_point", $"Import source contains reparse point: {file}");
+                }
                 var relative = Path.GetRelativePath(inputPath, file);
-                var destination = Path.Combine(targetPath, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? targetPath);
+                var destination = Path.Combine(stageRoot, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? stageRoot);
                 File.Copy(file, destination, overwrite: true);
                 count++;
             }
-
-            return count;
         }
+        return count;
+    }
 
-        throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
+    private static void DeleteDirectoryClearingReadOnly(string path)
+    {
+        if (!Directory.Exists(path)) return;
+        foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            var attrs = File.GetAttributes(file);
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+            }
+        }
+        Directory.Delete(path, recursive: true);
     }
 
     private static string SafeName(string name)
