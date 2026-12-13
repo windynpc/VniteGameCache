@@ -123,6 +123,24 @@ public sealed class SqliteHardeningTests : IDisposable
         Assert.NotNull(loaded.LastPlayedUtc);
     }
 
+    [Fact]
+    public async Task Concurrent_connection_opens_and_writes_do_not_hit_busy_on_wal_pragma()
+    {
+        var dbPath = Path.Combine(_root, "concurrent-open.db");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(dbPath, BusyTimeoutMilliseconds: 5000));
+        new MigrationRunner(factory).Initialize();
+
+        var tasks = Enumerable.Range(0, 16).Select(i => Task.Run(() =>
+        {
+            var localFactory = new SqliteConnectionFactory(new DatabaseOptions(dbPath, BusyTimeoutMilliseconds: 5000));
+            var repo = new GameRepository(localFactory);
+            repo.Create(SampleGame($"concurrent-{i}", $"Game {i}"));
+        })).ToArray();
+
+        await Task.WhenAll(tasks);
+        Assert.Equal(16, new GameRepository(factory).List().Count);
+    }
+
     private static GameRecord SampleGame(string id, string title) => new()
     {
         GameId = id,

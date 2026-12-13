@@ -27,8 +27,8 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
                 var readOnlyConnection = new SqliteConnection(readOnlyBuilder.ToString());
                 readOnlyConnection.DefaultTimeout = ResolveCommandTimeoutSeconds(options.BusyTimeoutMilliseconds);
                 readOnlyConnection.Open();
-                ExecuteScalar(readOnlyConnection, "PRAGMA query_only = ON;");
                 ExecuteScalar(readOnlyConnection, $"PRAGMA busy_timeout = {options.BusyTimeoutMilliseconds};");
+                ExecuteScalar(readOnlyConnection, "PRAGMA query_only = ON;");
                 return readOnlyConnection;
             }
 
@@ -62,10 +62,14 @@ public sealed class SqliteConnectionFactory(DatabaseOptions options)
 
     public static void Configure(SqliteConnection connection, int busyTimeoutMilliseconds = 5000)
     {
-        ExecuteScalar(connection, "PRAGMA foreign_keys = ON;");
-        ExecuteScalar(connection, "PRAGMA journal_mode = WAL;");
-        ExecuteScalar(connection, "PRAGMA synchronous = NORMAL;");
         ExecuteScalar(connection, $"PRAGMA busy_timeout = {busyTimeoutMilliseconds};");
+        ExecuteScalar(connection, "PRAGMA foreign_keys = ON;");
+        var currentMode = ExecuteScalar(connection, "PRAGMA journal_mode;")?.ToString();
+        if (!string.Equals(currentMode, "wal", StringComparison.OrdinalIgnoreCase))
+        {
+            ExecuteScalar(connection, "PRAGMA journal_mode = WAL;");
+        }
+        ExecuteScalar(connection, "PRAGMA synchronous = NORMAL;");
     }
 
     private static int ResolveCommandTimeoutSeconds(int busyTimeoutMilliseconds) =>
