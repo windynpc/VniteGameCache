@@ -80,6 +80,15 @@ public sealed class SaveRadarTests : IDisposable
         try
         {
             Assert.Empty(SaveRadar.Scan(cache, Timeout));
+            Assert.Null(SaveRadar.TryScan(Path.Combine(link, "nested"), Timeout, out _));
+            var game = new GameRecord
+            {
+                GameId = Guid.NewGuid().ToString(), DisplayName = "Fixture", SourceRoot = unrelated,
+                CacheRoot = link, WorkingDirectory = cache, ExecutablePath = Path.Combine(cache, "test.exe")
+            };
+            var target = Directory.CreateDirectory(Path.Combine(unrelated, "save")).FullName;
+            Write(target, "slot", "data", now);
+            Assert.Empty(SaveRadar.ScanExisting(game, [], []));
             Assert.Null(SaveRadar.TryScan(link, Timeout, out var diagnostic));
             Assert.NotNull(diagnostic);
         }

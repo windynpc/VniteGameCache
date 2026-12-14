@@ -23,6 +23,33 @@ public sealed class SaveRadarWorkerTests : IDisposable
         }
     }
 
+    private async Task<string> Command(string root, string db, int expected, params string[] args)
+    {
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.Environment["VGC_DATA_ROOT"] = root;
+        start.ArgumentList.Add(typeof(AgentProgram).Assembly.Location);
+        foreach (var arg in args.Concat(["--db-path", db])) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == expected, await error);
+        return await output;
+    }
+
+    [Fact]
+    public async Task ReadOnlyCommandsNeverInitializeMissingStore()
+    {
+        var root = Path.Combine(_root, "absent");
+        var db = Path.Combine(root, "db");
+        Assert.Equal("[]", (await Command(root, db, 0, "save-scan-existing", "--game-id", "x")).Trim());
+        Assert.Equal("[]", (await Command(root, db, 0, "save-timeline", "--profile-id", "x")).Trim());
+        Assert.False(Directory.Exists(root));
+    }
+
     [Fact]
     public async Task Standalone_game_without_frontend_bindings_runs_auto_snapshot_instead_of_unknown_skip()
     {
@@ -83,6 +110,40 @@ public sealed class SaveRadarWorkerTests : IDisposable
         var unchangedResult = SaveRadar.Read<RadarResult>(resultPath);
         Assert.NotNull(unchangedResult);
         Assert.Equal("unchanged", unchangedResult.SnapshotStatus);
+
+        var archive = Assert.Single(Directory.GetFiles(dataRoot, "auto-*.zip", SearchOption.AllDirectories));
+        SqliteConnection.ClearAllPools();
+        var original = File.ReadAllBytes(dbPath);
+        var files = Directory.GetFiles(_root).Order().ToArray();
+        var existing = Directory.GetFiles(dataRoot, "*", SearchOption.AllDirectories).Order().ToArray();
+        Assert.Contains("save", await Command(dataRoot, dbPath, 0, "save-scan-existing", "--game-id", gameId));
+        var timeline = await Command(dataRoot, dbPath, 0, "save-timeline", "--profile-id", profile.SaveProfileId);
+        Assert.Contains("Auto", timeline);
+        Assert.Contains(Path.GetFileName(archive), timeline);
+        Assert.Equal(original, File.ReadAllBytes(dbPath));
+        Assert.Equal(files, Directory.GetFiles(_root).Order().ToArray());
+        Assert.Equal(existing, Directory.GetFiles(dataRoot, "*", SearchOption.AllDirectories).Order().ToArray());
+        var slot = Path.Combine(saveDir, "slot1.sav");
+        File.WriteAllText(slot, "changed");
+        string[] restore = ["save-restore-snapshot", "--profile-id", profile.SaveProfileId, "--snapshot", archive];
+        await Command(dataRoot, dbPath, 10, restore);
+        Assert.Equal("changed", File.ReadAllText(slot));
+        Assert.Contains("restored", await Command(dataRoot, dbPath, 0, [.. restore, "--confirm"]));
+        Assert.Equal("standalone-save-v1", File.ReadAllText(slot));
+        Assert.Contains("BeforeRestore", await Command(dataRoot, dbPath, 0, "save-timeline", "--profile-id", profile.SaveProfileId));
+
+        // A second process must see the committed WAL, not just the main database.
+        using (var live = factory.OpenConnection())
+        {
+            new SaveProfileService(factory).SnapshotNow(profile.SaveProfileId);
+            Assert.Contains("Manual", await Command(dataRoot, dbPath, 0, "save-timeline", "--profile-id", profile.SaveProfileId));
+        }
+        var forged = archive[..^68] + new string('0', 64) + ".zip";
+        File.Copy(archive, forged);
+        await Command(dataRoot, dbPath, 10, "save-restore-snapshot", "--profile-id", profile.SaveProfileId,
+            "--snapshot", forged, "--confirm");
+        Assert.DoesNotContain(Path.GetFileName(forged), await Command(dataRoot, dbPath, 0, "save-timeline", "--profile-id", profile.SaveProfileId));
+        File.Delete(forged);
 
         // Disable auto snapshot (options = null) -> SnapshotStatus must be null so ordinary receipt stays clean.
         var prevDisableRoot = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");

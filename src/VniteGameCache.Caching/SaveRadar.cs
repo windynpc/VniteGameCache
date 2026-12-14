@@ -9,6 +9,7 @@ using VniteGameCache.Persistence;
 namespace VniteGameCache.Caching;
 
 public sealed record RadarRoot(string Path, string Reason, bool EngineMatch);
+public sealed record ExistingSave(string Path, int FileCount, long TotalBytes, DateTime ModifiedUtc, string Reason, bool EngineMatch);
 public sealed record RadarFile(string Path, long Length, DateTime ModifiedUtc);
 public sealed record RadarCandidate(string Path, DateTime ModifiedUtc, string Reason, bool EngineMatch);
 public sealed record RadarResult(
@@ -40,6 +41,7 @@ public static class SaveRadar
     public static T? ReadCompatible<T>(Func<string,string> path, string id, string? legacy)
     {
         var current = path(id);
+        EnsureLocalUnlinked(current);
         // A JSON null is a deliberate opt-out and must shadow the old file.
         return Read<T>(File.Exists(current) || !Guid.TryParse(legacy, out _) ? current : path(legacy!));
     }
@@ -89,6 +91,59 @@ public static class SaveRadar
                 userRoots.Any(root => !string.IsNullOrWhiteSpace(root) && IsBelow(root, path)))
                 .Select(path => new RadarRoot(Path.GetFullPath(path), "Vnite 已关联此游戏的存档路径", false)))
             .DistinctBy(root => root.Path, Paths).ToArray();
+    }
+
+    public static IReadOnlyList<ExistingSave> ScanExisting(SqliteConnectionFactory factory, string gameId)
+    {
+        var games = new GameRepository(factory);
+        var game = games.GetById(gameId) ?? throw new IOException("game_not_found");
+        var engines = Indexing.EngineFingerprint.FromIndex(factory, gameId).Candidates.Select(c => c.Engine).ToArray();
+        var binding = games.Bindings(gameId).FirstOrDefault(b => b.IsDefaultVnite && b.State == "Managed");
+        NativeSaveCoverage? coverage = null;
+        if (Guid.TryParse(binding?.ExternalId, out var external))
+        {
+            try { coverage = Read<NativeSaveCoverage>(CoveragePath(external.ToString())); }
+            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+            {
+                // Missing attribution must never widen the user-directory scan.
+            }
+        }
+        return ScanExisting(game, engines, coverage is { Final: true, Paths: { Length: <= 32 } paths } ? paths : []);
+    }
+
+    public static IReadOnlyList<ExistingSave> ScanExisting(GameRecord game, IReadOnlyList<string> engines,
+        IReadOnlyList<string> vniteSavePaths)
+    {
+        static string Folder(Environment.SpecialFolder folder) =>
+            Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+        var home = Folder(Environment.SpecialFolder.UserProfile);
+        string[] users = [Folder(Environment.SpecialFolder.ApplicationData), Folder(Environment.SpecialFolder.LocalApplicationData),
+            Folder(Environment.SpecialFolder.MyDocuments), Path.Combine(home, "AppData", "LocalLow"), Path.Combine(home, "Saved Games")];
+        var results = new List<ExistingSave>();
+        var cache = !string.IsNullOrWhiteSpace(game.CacheRoot) && Path.IsPathFullyQualified(game.CacheRoot) &&
+            !game.CacheRoot.Split('/', '\\').Contains("..");
+        var roots = cache ? Roots(game.CacheRoot, engines, [], users) : [];
+        var attributed = new List<RadarRoot>();
+        foreach (var path in vniteSavePaths.Take(32))
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) || path.Split('/', '\\').Any(Noise) ||
+                    path.Split('/', '\\').Contains("..")) continue;
+                if (users.Any(user => Path.IsPathFullyQualified(user) && IsBelow(user, path)))
+                    attributed.Add(new(Path.GetFullPath(path), "Vnite 已关联此游戏的存档路径", false));
+            }
+            catch (ArgumentException) { }
+        }
+        foreach (var root in roots.Concat(attributed).DistinctBy(r => r.Path, Paths))
+        {
+            if (!string.IsNullOrWhiteSpace(game.SourceRoot) && Overlap(game.SourceRoot, root.Path)) continue;
+            var files = TryScan(root.Path, TimeSpan.FromMilliseconds(350), out _);
+            if (files is { Count: > 0 })
+                results.Add(new(root.Path, files.Count, files.Sum(f => f.Length), files.Max(f => f.ModifiedUtc),
+                    root.Reason, root.EngineMatch));
+        }
+        return results.OrderByDescending(r => r.ModifiedUtc).ToArray();
     }
 
     public static IReadOnlyList<RadarFile> Scan(string root, TimeSpan timeout, bool snapshot = false)
@@ -279,7 +334,7 @@ public static class SaveRadar
         }
     }
 
-    private static bool IsOwnedSnapshot(string name) =>
+    public static bool IsOwnedSnapshot(string name) =>
         name.Length == 93 && name.StartsWith("auto-", StringComparison.Ordinal) && name[24] == '-' &&
         name.AsSpan(5, 19).ToString().All(char.IsAsciiDigit) &&
         name.AsSpan(25, 64).ToString().All(char.IsAsciiHexDigit) && name.EndsWith(".zip", StringComparison.Ordinal);
@@ -301,13 +356,20 @@ public static class SaveRadar
             !Path.IsPathRooted(relative);
     }
 
-    private static void EnsureLocalUnlinked(string path)
+    internal static void EnsureLocalUnlinked(string path)
     {
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+            path.StartsWith(@"\\", StringComparison.Ordinal) ||
+            (OperatingSystem.IsWindows() && (!char.IsAsciiLetter(path[0]) ||
+                path[1] != ':' || path[2..].Contains(':'))) ||
+            path.Split('/', '\\').Any(s => s != "." && (s.EndsWith('.') || s.EndsWith(' '))))
             throw new IOException("save_radar_nonlocal_path");
         if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(path)!).DriveType != DriveType.Fixed)
             throw new IOException("save_radar_nonfixed_drive");
-        for (var parent = Path.GetFullPath(path); parent is not null; parent = Path.GetDirectoryName(parent))
+        var chain = new Stack<string>();
+        for (var part = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); part != null; part = Path.GetDirectoryName(part))
+            chain.Push(part);
+        foreach (var parent in chain)
         {
             try
             {

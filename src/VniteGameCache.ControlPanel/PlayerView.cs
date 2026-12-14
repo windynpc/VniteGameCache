@@ -174,6 +174,7 @@ internal sealed partial class MainForm
         {
             if (sender is Control control) ShowPlayerPolicyMenu(control, Selected());
         }));
+        cachedActions.Controls.Add(PlayerButton("存档雷达与时间线", (_, _) => OpenSaveRadar(Selected())));
         cachedActions.Controls.Add(PlayerButton("薄壳切换", (_, _) => OpenThinShellManagerDialog(Selected()?.GameId)));
         cachedActions.Controls.Add(PlayerButton("发送到 ZScripter", (_, _) => SendToZScripter(Selected())));
         cachedActions.Controls.Add(PlayerButton("接回存档", (_, _) => ImportZScripter(Selected(), undo: false)));

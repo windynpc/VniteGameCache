@@ -138,13 +138,15 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         return Register(CreateBackup(GetProfile(saveProfileId), backupType, note));
     }
 
-    private static SaveBackupRecord CreateBackup(SaveProfileRecord profile, SaveBackupType backupType, string? note)
+    private static SaveBackupRecord CreateBackup(SaveProfileRecord profile, SaveBackupType backupType, string? note,
+        IReadOnlyList<FileStream>? heldFiles = null)
     {
         CheckBackupRoot(profile);
         Directory.CreateDirectory(profile.BackupRoot);
         var backupId = $"save-backup-{Guid.NewGuid():N}";
         var path = Path.Combine(profile.BackupRoot, $"{SafeName(profile.DisplayName)}_{DateTimeOffset.UtcNow:yyyyMMddHHmmss}_{backupId}.zip");
-        var stats = CreateZipFromPath(profile.ResolvedPath, path);
+        var stats = heldFiles == null ? CreateZipFromPath(profile.ResolvedPath, path)
+            : WriteHeldFiles(profile.ResolvedPath, path, heldFiles);
         var backup = new SaveBackupRecord
         {
             BackupId = backupId,
@@ -158,6 +160,19 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             Note = note
         };
         return backup;
+    }
+
+    private static (long FileCount, long TotalBytes) WriteHeldFiles(string source, string path, IReadOnlyList<FileStream> files)
+    {
+        var root = Directory.Exists(source) ? source : Path.GetDirectoryName(source)!;
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        foreach (var file in files)
+        {
+            var relative = Path.GetRelativePath(root, file.Name).Replace('\\', '/');
+            using var destination = archive.CreateEntry(relative, CompressionLevel.Fastest).Open();
+            file.CopyTo(destination);
+        }
+        return (files.Count, files.Sum(file => file.Length));
     }
 
     private SaveBackupResult Register(SaveBackupRecord backup)
@@ -194,6 +209,85 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         {
             throw new IOException($"存档已导入，登记失败。备份位于 {backup.BackupPath}", ex);
         }
+    }
+
+    public SaveBackupResult SnapshotNow(string saveProfileId)
+    {
+        var profile = GetProfile(saveProfileId);
+        using var gameLock = LockProfile(profile);
+        CheckLocalProfile(profile);
+        return VerifiedBackup(profile, SaveBackupType.Manual);
+    }
+
+    public SaveRestoreResult RestoreFromManagedArchive(string saveProfileId, string archivePath)
+    {
+        var profile = GetProfile(saveProfileId);
+        using var gameLock = LockProfile(profile);
+        CheckLocalProfile(profile);
+        var record = new SaveTimeline(factory).Resolve(profile, archivePath);
+        using var held = File.OpenRead(archivePath);
+        var archive = SaveTimeline.Inspect(archivePath, record);
+        PrepareTarget(profile, archivePath);
+        if (File.Exists(profile.ResolvedPath) && (archive.Files.Count != 1 ||
+            !archive.Files.ContainsKey(Path.GetFileName(profile.ResolvedPath))))
+            throw new IOException("single_file_zip_mismatch");
+        var backup = VerifiedBackup(profile, SaveBackupType.BeforeRestore);
+        ImportInto(profile, archivePath, merge: false, () =>
+            new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow));
+        return new("restored", backup, archivePath);
+    }
+
+    private static Mutex LockProfile(SaveProfileRecord profile) =>
+        RuntimeGameLock.TryAcquire(profile.GameId) ??
+            throw new CacheException(CacheResultStatus.InvalidCachePath, "game_running", "游戏运行中或存档正忙");
+
+    private void CheckLocalProfile(SaveProfileRecord profile)
+    {
+        var game = new GameRepository(factory).GetById(profile.GameId) ?? throw new IOException("game_not_found");
+        foreach (var path in new[] { profile.ResolvedPath, profile.BackupRoot })
+        {
+            if (!string.IsNullOrWhiteSpace(game.SourceRoot) &&
+                (IsSubPathOrSame(path, game.SourceRoot) || IsSubPathOrSame(game.SourceRoot, path)))
+                throw new IOException("save_source_overlap");
+            SaveRadar.EnsureLocalUnlinked(path);
+        }
+        CheckBackupRoot(profile);
+        if (IsSubPathOrSame(profile.ResolvedPath, profile.BackupRoot))
+            throw new IOException("save_backup_overlap");
+        SaveRadar.EnsureLocalUnlinked(Previous(profile));
+        SaveRadar.EnsureLocalUnlinked(Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind"));
+    }
+
+    private SaveBackupResult VerifiedBackup(SaveProfileRecord profile, SaveBackupType type)
+    {
+        // Hold each file against writes until its restorable copy has been checked.
+        var handles = new List<FileStream>();
+        try
+        {
+            long bytes = 0;
+            void Hold(string path, int depth = 0)
+            {
+                if (depth > 128) throw new IOException("save_depth_limit");
+                SaveRadar.EnsureLocalUnlinked(path);
+                if (Directory.Exists(path))
+                {
+                    foreach (var child in Directory.EnumerateFileSystemEntries(path)) Hold(child, depth + 1);
+                    return;
+                }
+                var stream = File.OpenRead(path);
+                handles.Add(stream);
+                bytes += stream.Length;
+                if (handles.Count > 10000 || bytes > 256L * 1024 * 1024) throw new IOException("save_zip_limit");
+            }
+            Hold(profile.ResolvedPath);
+            if (handles.Count == 0) throw new IOException("当前存档为空，无法建立可恢复的备份");
+            var backup = CreateBackup(profile, type, null, handles);
+            var manifest = SaveTimeline.Read(backup.BackupPath);
+            if (manifest.Files.Count != handles.Count || manifest.Bytes != bytes)
+                throw new IOException("save_backup_changed");
+            return Register(backup with { Note = "sha256=" + manifest.Hash });
+        }
+        finally { foreach (var stream in handles) stream.Dispose(); }
     }
 
     public SaveRestoreResult Restore(string backupId)
@@ -329,7 +423,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         }
     }
 
-    private static long ImportInto(SaveProfileRecord profile, string inputPath, bool merge)
+    private static long ImportInto(SaveProfileRecord profile, string inputPath, bool merge, Action? afterSwap = null)
     {
         var targetPath = profile.ResolvedPath;
         var fullTarget = Path.GetFullPath(targetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -351,7 +445,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         if (single)
         {
             WriteKind(profile, true);
-            return ImportSingleFileAtomic(fullTarget, inputPath);
+            return ImportSingleFileAtomic(fullTarget, inputPath, afterSwap);
         }
 
         if (Directory.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
@@ -391,6 +485,12 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             try
             {
                 Directory.Move(stage, fullTarget);
+                try { afterSwap?.Invoke(); }
+                catch
+                {
+                    Directory.Move(fullTarget, stage);
+                    throw;
+                }
             }
             catch
             {
@@ -418,7 +518,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         }
     }
 
-    private static long ImportSingleFileAtomic(string fullTarget, string inputPath)
+    private static long ImportSingleFileAtomic(string fullTarget, string inputPath, Action? afterSwap)
     {
         if (File.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
         {
@@ -450,7 +550,20 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 throw new CacheException(CacheResultStatus.InvalidCachePath, "import_path_missing", $"Import path missing: {inputPath}");
             }
 
-            File.Move(stageFile, fullTarget, overwrite: true);
+            if (afterSwap == null) File.Move(stageFile, fullTarget, overwrite: true);
+            else
+            {
+                var previous = stageFile + ".previous";
+                File.Replace(stageFile, fullTarget, previous);
+                try { afterSwap(); }
+                catch
+                {
+                    File.Replace(previous, fullTarget, null);
+                    throw;
+                }
+                try { File.Delete(previous); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
             return 1;
         }
         finally

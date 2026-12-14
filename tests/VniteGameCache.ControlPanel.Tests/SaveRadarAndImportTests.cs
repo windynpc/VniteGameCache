@@ -1,7 +1,84 @@
+using Microsoft.Data.Sqlite;
+using VniteGameCache.Caching;
+using VniteGameCache.Persistence;
+
 namespace VniteGameCache.ControlPanel.Tests;
 
+[CollectionDefinition("Radar UI", DisableParallelization = true)]
+public sealed class RadarUiCollection { }
+
+[Collection("Radar UI")]
 public sealed class SaveRadarAndImportTests
 {
+    [Fact]
+    public void RadarDialogLoadsOptionsScansAndSnapshots()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var root = Directory.CreateTempSubdirectory("vgc-radar-ui-");
+            var previous = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+            try
+            {
+                Environment.SetEnvironmentVariable("VGC_DATA_ROOT", root.FullName);
+                var db = Path.Combine(root.FullName, "test.db");
+                var factory = new SqliteConnectionFactory(new DatabaseOptions(db));
+                new MigrationRunner(factory).Initialize();
+                var game = Guid.NewGuid().ToString();
+                var cache = Path.Combine(root.FullName, "cache");
+                var save = Directory.CreateDirectory(Path.Combine(cache, "save")).FullName;
+                File.WriteAllText(Path.Combine(save, "slot"), "one");
+                new GameRepository(factory).Create(new GameRecord
+                {
+                    GameId = game, DisplayName = "Fixture", SourceRoot = Path.Combine(root.FullName, "source"),
+                    CacheRoot = cache, WorkingDirectory = cache, ExecutablePath = Path.Combine(cache, "test.exe"),
+                    CacheStatus = CacheStatus.Ready
+                });
+                var profile = new SaveProfileService(factory).AddOrUpdate(new(game, "Fixture",
+                    SaveProfileSourceType.Absolute, save, Path.Combine(root.FullName, "backup")));
+                SaveRadar.Write(SaveRadar.OptionsPath(game), new RadarProfileOptions(profile.SaveProfileId, 7));
+                using var dialog = MainForm.BuildSaveRadar(game, "", db);
+                dialog.Opacity = 0;
+                dialog.ShowInTaskbar = false;
+                dialog.Show();
+                var layout = Assert.IsType<TableLayoutPanel>(dialog.Controls[0]);
+                var controls = layout.Controls.OfType<FlowLayoutPanel>().SelectMany(p => p.Controls.Cast<Control>()).ToList();
+                void WaitForIdle()
+                {
+                    Application.DoEvents();
+                    var start = System.Diagnostics.Stopwatch.StartNew();
+                    while (!layout.Enabled && start.Elapsed < TimeSpan.FromSeconds(10))
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(5);
+                    }
+                    Assert.True(layout.Enabled);
+                }
+                WaitForIdle();
+                Assert.True(controls.OfType<CheckBox>().Single().Checked);
+                Assert.Equal(7, controls.OfType<NumericUpDown>().Single().Value);
+                controls.OfType<Button>().Single(b => b.Text == "扫描已有存档").PerformClick();
+                WaitForIdle();
+                Assert.Contains(save, ((ListBox)layout.GetControlFromPosition(0, 1)!).Text);
+                controls.OfType<Button>().Single(b => b.Text == "立即手动快照").PerformClick();
+                WaitForIdle();
+                Assert.Contains("手动", ((ListBox)layout.GetControlFromPosition(0, 5)!).Text);
+                dialog.Close();
+            }
+            catch (Exception error) { failure = error; }
+            finally
+            {
+                Environment.SetEnvironmentVariable("VGC_DATA_ROOT", previous);
+                SqliteConnection.ClearAllPools();
+                root.Delete(true);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(35)));
+        Assert.Null(failure);
+    }
+
     [Fact]
     public void RadarId_always_prefers_internal_game_id_over_vnite_id()
     {

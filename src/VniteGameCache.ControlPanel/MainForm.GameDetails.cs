@@ -173,52 +173,6 @@ internal sealed partial class MainForm
         catch (Exception) { return ""; }
     }
 
-    private void OpenSaveRadar()
-    {
-        if (GetSelectedRow() is not { } row) return;
-        try
-        {
-            var id = RadarId(row.VniteId, row.GameId);
-            var result = SaveRadar.ReadCompatible<RadarResult>(SaveRadar.ResultPath, id, row.VniteId);
-            using var dialog = new Form { Text = "存档雷达", Width = 850, Height = 300, StartPosition = FormStartPosition.CenterParent };
-            using var list = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
-            var candidates = result?.Candidates ?? [];
-            foreach (var candidate in candidates)
-                list.Items.Add($"{candidate.ModifiedUtc.ToLocalTime():g} · {candidate.Reason} · {candidate.Path}");
-            if (list.Items.Count > 0) list.SelectedIndex = 0;
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
-            var automatic = new CheckBox { Text = "启用此 Profile 的退出后本地快照", AutoSize = true };
-            var keep = new NumericUpDown { Minimum = 1, Maximum = 10, Value = 3, Width = 45 };
-            var confirm = CreateButton("确认为 Save Profile", (_, _) =>
-            {
-                if (list.SelectedIndex < 0) return;
-                try
-                {
-                    var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
-                    var profile = SaveRadar.Confirm(factory, row.GameId, candidates[list.SelectedIndex].Path);
-                    if (automatic.Checked)
-                        SaveRadar.Write(SaveRadar.OptionsPath(id), new RadarProfileOptions(profile.SaveProfileId, (int)keep.Value));
-                    dialog.Close();
-                }
-                catch (Exception error) { MessageBox.Show(dialog, $"存档候选暂无法登记：{error.Message}", "存档雷达"); }
-            });
-            actions.Controls.Add(confirm);
-            actions.Controls.Add(automatic);
-            actions.Controls.Add(new Label { Text = "保留份数", AutoSize = true });
-            actions.Controls.Add(keep);
-            actions.Controls.Add(CreateButton("停用自动快照", (_, _) =>
-            {
-                try { SaveRadar.Write<RadarProfileOptions?>(SaveRadar.OptionsPath(id), null); dialog.Close(); }
-                catch (Exception error) { MessageBox.Show(dialog, error.Message, "存档雷达"); }
-            }));
-            dialog.Controls.Add(list);
-            dialog.Controls.Add(actions);
-            dialog.ShowDialog(this);
-            UpdateDetailsPanel();
-        }
-        catch (Exception error) { MessageBox.Show(this, $"存档雷达暂不可用：{error.Message}", "存档雷达"); }
-    }
-
     private static string DescribeEngineFingerprint(string gameId)
     {
         try

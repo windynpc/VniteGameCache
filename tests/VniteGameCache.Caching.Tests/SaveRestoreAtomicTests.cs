@@ -34,6 +34,134 @@ public sealed class SaveRestoreAtomicTests : IDisposable
         _service = new SaveProfileService(_factory);
     }
 
+    private string Profile(string path) => _service.AddOrUpdate(new(_gameId, "Save", SaveProfileSourceType.Absolute,
+        path, Path.Combine(_root, "managed"))).SaveProfileId;
+
+    [Fact]
+    public void IncludesLegacyManualAndBeforeImportAndRefusesEmptyCurrentTree()
+    {
+        var target = Path.Combine(_saveDir, "slot");
+        File.WriteAllText(target, "original");
+        var id = Profile(_saveDir);
+        var legacy = _service.Backup(id);
+        var input = Directory.CreateDirectory(Path.Combine(_root, "new")).FullName;
+        File.WriteAllText(Path.Combine(input, "slot"), "new");
+        _service.Import(id, input);
+        var points = new SaveTimeline(_factory).List(id);
+        Assert.Equal(["BeforeImport", "Manual"], points.Select(p => p.Source));
+        File.Delete(target);
+        Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(id, legacy.BackupPath));
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
+    public void ExistingSkipsNoiseEmptyRemoteAndSource()
+    {
+        var game = new GameRepository(_factory).GetById(_gameId)!;
+        File.WriteAllText(Path.Combine(_saveDir, "debug.log"), "ignored");
+        Directory.CreateDirectory(Path.Combine(game.CacheRoot, "saves"));
+        Assert.Empty(SaveRadar.ScanExisting(game, [], []));
+        File.WriteAllText(Path.Combine(_saveDir, "slot"), "abc");
+        var hit = Assert.Single(SaveRadar.ScanExisting(game, ["RPG Maker MZ"], [@"\\invalid\share", _root]));
+        Assert.True(hit.EngineMatch);
+        Assert.Equal(3, hit.TotalBytes);
+        Assert.Equal(1, hit.FileCount);
+        Assert.Empty(SaveRadar.ScanExisting(game with { SourceRoot = game.CacheRoot }, [], []));
+        Assert.Empty(SaveRadar.ScanExisting(game with { CacheRoot = @"\\invalid\share" }, [], []));
+        Assert.Empty(SaveRadar.ScanExisting(game with { CacheRoot = "//invalid/share" }, [], []));
+    }
+
+    [Fact]
+    public void ManagedHistoryDetectsSameSizeAndRestoresWithBackup()
+    {
+        var id = Profile(_saveDir);
+        var slot = Path.Combine(_saveDir, "slot");
+        File.WriteAllText(slot, "one");
+        File.WriteAllText(Path.Combine(_saveDir, "old"), "a");
+        var backup = _service.SnapshotNow(id);
+        File.Delete(Path.Combine(_saveDir, "old"));
+        File.WriteAllText(slot, "two");
+        File.WriteAllText(Path.Combine(_saveDir, "new"), "b");
+        _service.SnapshotNow(id);
+        var timeline = new SaveTimeline(_factory);
+        var points = timeline.List(id);
+        Assert.Equal(2, points.Count);
+        Assert.NotEqual(points[0].Fingerprint, points[1].Fingerprint);
+        Assert.Equal(["Added", "Deleted", "Modified"], points[0].Changes.Select(c => c.Kind));
+        Assert.Equal(4, points[0].TotalBytes);
+        Assert.Equal(12, points[0].Fingerprint.Length);
+        var result = _service.RestoreFromManagedArchive(id, backup.BackupPath);
+        Assert.Equal("one", File.ReadAllText(slot));
+        Assert.False(File.Exists(Path.Combine(_saveDir, "new")));
+        Assert.Equal("BeforeRestore", timeline.List(id)[0].Source);
+        _service.RestoreFromManagedArchive(id, result.PreRestoreBackup.BackupPath);
+        Assert.Equal("two", File.ReadAllText(slot));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FailedRegistrationAfterSwapRollsBack(bool single)
+    {
+        var slot = Path.Combine(_saveDir, "slot");
+        File.WriteAllText(slot, "one");
+        var id = Profile(single ? slot : _saveDir);
+        var backup = _service.SnapshotNow(id);
+        File.WriteAllText(slot, "two");
+        using var db = _factory.OpenConnection();
+        using var command = db.CreateCommand();
+        command.CommandText = "CREATE TRIGGER fail_restore BEFORE UPDATE OF last_restore_utc ON save_profiles BEGIN SELECT RAISE(ABORT,'forced'); END;";
+        command.ExecuteNonQuery();
+        var error = Assert.Throws<SqliteException>(() => _service.RestoreFromManagedArchive(id, backup.BackupPath));
+        Assert.Contains("forced", error.Message);
+        Assert.Equal("two", File.ReadAllText(slot));
+        Assert.Equal("BeforeRestore", new SaveTimeline(_factory).List(id)[0].Source);
+    }
+
+    [Fact]
+    public void OwnershipLockTraversalAndUnreadableBackupFailClosed()
+    {
+        var slot = Path.Combine(_saveDir, "slot");
+        File.WriteAllText(slot, "one");
+        var id = Profile(_saveDir);
+        var path = _service.SnapshotNow(id).BackupPath;
+        File.WriteAllText(slot, "two");
+        var other = Profile(slot);
+        Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(other, path));
+        Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(id, Path.Combine(_root, "managed", "..", "managed", Path.GetFileName(path))));
+        using (RuntimeGameLock.TryAcquire(_gameId))
+            Assert.Throws<CacheException>(() => _service.RestoreFromManagedArchive(id, path));
+        using (File.Open(slot, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(id, path));
+        Assert.Single(new SaveTimeline(_factory).List(id));
+        File.WriteAllText(path, "bad");
+        Assert.Empty(new SaveTimeline(_factory).List(id));
+        Assert.ThrowsAny<Exception>(() => _service.RestoreFromManagedArchive(id, path));
+        Assert.Equal("two", File.ReadAllText(slot));
+    }
+
+    [Theory]
+    [InlineData("../escape")]
+    [InlineData("a:stream")]
+    [InlineData("CON")]
+    [InlineData("slot")]
+    public void RejectsTamperedManagedZip(string name)
+    {
+        var slot = Path.Combine(_saveDir, "slot");
+        File.WriteAllText(slot, "one");
+        var id = Profile(_saveDir);
+        var path = _service.SnapshotNow(id).BackupPath;
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+        {
+            zip.Entries[0].Delete();
+            using var entry = zip.CreateEntry(name).Open();
+            entry.Write("bad"u8);
+        }
+        Assert.Empty(new SaveTimeline(_factory).List(id));
+        Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(id, path));
+        Assert.Equal("one", File.ReadAllText(slot));
+    }
+
     [Fact]
     public void ImportPreservesOtherSlotsAndRefusesEmptyInput()
     {
