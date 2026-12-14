@@ -552,3 +552,13 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - **脱敏与边界审计**：
   - `git diff --check main..HEAD` 零问题；4 笔实现提交共 3,173 行新增代码逐提交脱敏扫描命中 `username = 0`、`file_uri = 0`、`secret = 0`、`abs_path = 0`。
   - 本轮未触碰生产 SQLite、NAS 原件、本机生产部署（`dist/current` 与 Vnite 生产插件）、未合并 `main`、未推送远端、未访问 Notion；真实桌面交互（薄壳批量迁移弹窗、玩家视图搜索/固定/今晚玩 UI、休眠 NAS 零唤醒实测）留待审阅放行与本机部署阶段验收。
+
+## 2026-12-14 · V2.2 四项 P1 补丁回执（本地分支，待独立复核）
+
+- 从 `feat/v2.2-fast-launch-thin-ui` 的干净起点 `d5d6476` 追加 `227d17f`。薄壳筛选按全局默认和单游戏覆盖判定，批量重绘保留勾选，操作只针对当前可见勾选项。
+- 按需刷新在后台构建行和根目录统计，同一轮缓存每条目录和文件的探测结果，旧刷新不能覆盖较新的状态。详情和菜单不再同步探源，源包显示可达性，不再现场读取大小。翻译能力仍在后台扫描。
+- 固定记录损坏或无法读取时以 `pin_retention_unreadable` 锁定 LRU，四个写入口在改动前检查文件。插件拒绝缺失、无效、未来或超过 60 秒的时间戳。取消或超时尽力撤回原请求，无法中止已被插件取走的操作。
+- Release 构建 0 警告、0 错误。`dotnet test VniteGameCache.sln -c Release --no-build` 313/313（新增 7，跳过 0），插件 `npm test` 7/7 套，`npm run build` 检查 37/37 个 JS 文件。首次沙箱 .NET 运行中断，插件符号链接测试受限，已用独立数据根在沙箱外全量重跑通过。
+- `scripts/build-release.ps1` 成功（本次进程关闭 NuGetAudit），产物 `VniteGameCache-v0.2.10-beta.1-win-x64.zip`，SHA-256 `B2DE7A359AA4B8733F7FEB3D98CEBAEF96B70D81404EB2EBC9D347443122BBDF`。旧包保存在 `artifacts/before-p1-*`。
+- `python tests/upgrade-isolation.py` 通过，清单 76/76，部署哈希 127/127，隔离回滚、在线备份、原生薄壳运行 TestGame 和快照内容校验通过。`git diff --check main..HEAD` 通过。实现提交 288 行新增内容扫描有 2 行模拟 UNC 测试路径，未见真实私有路径、用户名、文件 URI、内网 IP 或凭据。
+- 未验证真实桌面批量勾选、在线 Vnite 迁移、休眠 NAS 与真实库刷新耗时。未部署，未修改生产库、NAS、main 或远端，未访问 Notion。后续仍需独立复核。
