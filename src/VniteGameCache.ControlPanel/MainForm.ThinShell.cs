@@ -9,6 +9,7 @@ internal sealed partial class MainForm
     private void OpenThinShellManagerDialog(string? focusGameId = null)
     {
         var dataRoot = VgcPaths.DataRoot;
+        var defaultMode = VgcSettingsStore.ParseLaunchMode(VgcSettingsStore.Load().DefaultLaunchMode);
         var allCandidates = _allRows
             .Where(row => row.ManagedStatus == "已接管" && ThinShellRouting.TryNormalizeVniteId(row.VniteId, out _))
             .Select(row => new ThinShellCandidate(
@@ -16,7 +17,8 @@ internal sealed partial class MainForm
                 row.VniteId.Trim().ToLowerInvariant(),
                 row.Name,
                 ThinShellRouting.ScanRoute(dataRoot, row.VniteId),
-                row.LaunchMode,
+                row.ModeOverride,
+                defaultMode,
                 row.CacheStatus,
                 IsRowRunning(row)))
             .OrderBy(item => item.Route == ThinShellRouteKind.V2Thin)
@@ -57,7 +59,7 @@ internal sealed partial class MainForm
         };
         listView.Columns.Add("游戏名称", 260);
         listView.Columns.Add("当前路由", 110);
-        listView.Columns.Add("启动模式", 110);
+        listView.Columns.Add("启动模式", 180);
         listView.Columns.Add("缓存状态", 95);
         listView.Columns.Add("执行结果", 280);
 
@@ -86,8 +88,17 @@ internal sealed partial class MainForm
             estimateLabel.Text = $"已勾选 {checkedCount} 款（其中待迁 v2：{toV2Count} 款，预计新增薄壳占用约 {kib:N0} KiB = {kib / 1024d:N2} MiB；每款保留首次回滚快照）";
         }
 
+        var selectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(focusGameId)) selectedIds.Add(focusGameId);
+
         void PopulateList()
         {
+            foreach (ListViewItem previous in listView.Items)
+            {
+                var id = ((ThinShellCandidate)previous.Tag!).GameId;
+                if (previous.Checked) selectedIds.Add(id);
+                else selectedIds.Remove(id);
+            }
             var currentItems = allCandidates
                 .Select(c => c with { Route = routeByGame.GetValueOrDefault(c.GameId, c.Route) })
                 .ToList();
@@ -101,11 +112,7 @@ internal sealed partial class MainForm
                 item.SubItems.Add(candidate.LaunchMode);
                 item.SubItems.Add(candidate.CacheStatus);
                 item.SubItems.Add(resultsByGame.GetValueOrDefault(candidate.GameId, candidate.IsRunning ? "运行中（将自动跳过）" : ""));
-                if (!string.IsNullOrWhiteSpace(focusGameId) &&
-                    string.Equals(candidate.GameId, focusGameId, StringComparison.OrdinalIgnoreCase))
-                {
-                    item.Checked = true;
-                }
+                item.Checked = selectedIds.Contains(candidate.GameId);
                 listView.Items.Add(item);
             }
             listView.EndUpdate();
@@ -122,6 +129,7 @@ internal sealed partial class MainForm
         };
         clearSelBtn.Click += (_, _) =>
         {
+            selectedIds.Clear();
             foreach (ListViewItem item in listView.Items) item.Checked = false;
             UpdateEstimate();
         };
@@ -217,6 +225,12 @@ internal sealed partial class MainForm
             }
         }
 
+        dialog.FormClosing += (_, e) =>
+        {
+            if (batchCts is null) return;
+            e.Cancel = true;
+            batchCts.Cancel();
+        };
         migrateBtn.Click += async (_, _) => await RunBatchAsync("migrate", "批量切 v2 薄壳");
         rollbackBtn.Click += async (_, _) => await RunBatchAsync("rollback", "批量回滚 Legacy");
         statusBtn.Click += async (_, _) => await RunBatchAsync("status", "查选中状态");
@@ -314,37 +328,35 @@ internal sealed partial class MainForm
         AtomicFile.WriteAllText(requestPath, payload, overwrite: false);
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            if (cancellationToken.IsCancellationRequested)
+            while (DateTimeOffset.UtcNow < deadline)
             {
-                return new ThinShellCommandResult(false, requestId, "cancelled", null, false, "用户取消等待", "cancelled");
-            }
-
-            if (File.Exists(resultPath))
-            {
-                try
+                cancellationToken.ThrowIfCancellationRequested();
+                if (File.Exists(resultPath))
                 {
-                    var text = await File.ReadAllTextAsync(resultPath, cancellationToken);
-                    var parsed = ThinShellRouting.ParseResult(text);
-                    try { File.Delete(resultPath); } catch (IOException) { }
-                    return parsed;
+                    try
+                    {
+                        var text = await File.ReadAllTextAsync(resultPath, cancellationToken);
+                        var parsed = ThinShellRouting.ParseResult(text);
+                        try { File.Delete(resultPath); } catch (IOException) { }
+                        return parsed;
+                    }
+                    catch (Exception error) when (error is IOException or JsonException)
+                    {
+                    }
                 }
-                catch (Exception error) when (error is IOException or JsonException)
-                {
-                }
-            }
 
-            try
-            {
                 await Task.Delay(150, cancellationToken);
             }
-            catch (OperationCanceledException)
-            {
-                return new ThinShellCommandResult(false, requestId, "cancelled", null, false, "用户取消等待", "cancelled");
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            ThinShellRouting.TryWithdrawRequest(requestPath, payload);
+            return new ThinShellCommandResult(false, requestId, "cancelled", null, false, "用户取消等待", "cancelled");
         }
 
+        ThinShellRouting.TryWithdrawRequest(requestPath, payload);
         return new ThinShellCommandResult(false, requestId, "timeout", null, false, "等待 Vnite 插件响应超时（请确认 Vnite 正在运行）", "timeout");
     }
 

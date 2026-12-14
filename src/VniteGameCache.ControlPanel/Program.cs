@@ -63,7 +63,6 @@ internal sealed partial class MainForm : Form
         VniteGameCache.Contracts.VgcPaths.ConfigRoot, "ui-preferences.json");
     private readonly string _stateBackupRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "backups", "state");
     private List<GameRow> _allRows = [];
-    private bool _sourcesProbed;
     private bool _archiveImportPending;
     private int _translationScanVersion;
     private readonly Dictionary<string, DateTimeOffset> _translationScanTimes = new(StringComparer.OrdinalIgnoreCase);

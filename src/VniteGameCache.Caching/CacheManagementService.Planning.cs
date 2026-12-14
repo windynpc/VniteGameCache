@@ -41,14 +41,15 @@ public sealed partial class CacheManagementService
         var store = new CacheStore(factory, translationAssets);
         var archives = new ArchiveSourceRepository(factory);
         var now = _clock();
+        var pinsReadable = true;
         try { PinRetentionStore.PruneExpired(now, _pinRetentionPath); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { pinsReadable = false; }
         var eligible = new List<CacheCleanupCandidate>();
         var locked = new List<LockedCache>();
         foreach (var game in repository.List().Where(game => game.CacheStatus is CacheStatus.Ready or CacheStatus.Running
             or CacheStatus.Copying or CacheStatus.Checking or CacheStatus.Verifying or CacheStatus.PendingSaveSync or CacheStatus.Conflict))
         {
-            var block = ValidateLruCandidate(game, repository, checkIndex: false);
+            var block = !pinsReadable ? "pin_retention_unreadable" : ValidateLruCandidate(game, repository, checkIndex: false);
             var files = block is null ? entries.ListByGame(game.GameId) : [];
             var archive = archives.GetByGameId(game.GameId);
             if (block is null && files.Count == 0 && archive is null) block = "missing_file_index";
@@ -102,7 +103,11 @@ public sealed partial class CacheManagementService
     private string? ValidateLruCandidate(GameRecord game, GameRepository repository, bool checkIndex = true)
     {
         if (game.IsPinned) return "pinned";
-        if (PinRetentionStore.IsTemporarilyPinned(_pinRetentionPath, game.GameId, _clock())) return "pinned_temporary";
+        try
+        {
+            if (PinRetentionStore.IsTemporarilyPinned(_pinRetentionPath, game.GameId, _clock())) return "pinned_temporary";
+        }
+        catch (IOException) { return "pin_retention_unreadable"; }
         if (game.PendingManualSaveBackup || game.ContainsPossibleSaveData ||
             game.CacheStatus is CacheStatus.PendingSaveSync or CacheStatus.Conflict ||
             new ConflictRepository(factory).GetUnresolvedByGame(game.GameId).Count > 0)

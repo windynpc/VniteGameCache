@@ -97,6 +97,38 @@ public sealed class PinRetentionTests : IDisposable
         Assert.False(PinRetentionStore.GetStatus(unpinnedGame, now, storePath: pinStorePath).IsProtected);
     }
 
+    [Theory]
+    [InlineData("{broken")]
+    [InlineData("{}")]
+    [InlineData("{\"expirations\":null}")]
+    public void Invalid_pin_store_blocks_cleanup_and_all_mutations(string invalid)
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "pin-retention.json");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(Path.Combine(_root, "test.db")));
+        new MigrationRunner(factory).Initialize();
+        var repo = new GameRepository(factory);
+        var now = DateTimeOffset.UtcNow;
+        repo.Create(new GameRecord
+        {
+            GameId = "test", DisplayName = "Test", CacheStatus = CacheStatus.Ready,
+            SourceRoot = _root, CacheRoot = _root, WorkingDirectory = _root, ExecutablePath = "Test.exe"
+        });
+        Assert.Empty(PinRetentionStore.ReadActiveExpirations(now, path));
+        File.WriteAllText(path, invalid);
+        var plan = CreateManagementService(factory, path, () => now).PlanCleanup(new CacheCleanupOptions(1, 0));
+        Assert.Empty(plan.Candidates);
+        Assert.Equal("pin_retention_unreadable", Assert.Single(plan.Locked).Reason);
+        Assert.Throws<IOException>(() => PinRetentionStore.SetPermanent(repo, "test", now, path));
+        Assert.False(repo.GetById("test")!.IsPinned);
+        repo.UpdatePinned("test", true, now);
+        Assert.Throws<IOException>(() => PinRetentionStore.SetTemporary(repo, "test", TimeSpan.FromDays(7), now, path));
+        Assert.Throws<IOException>(() => PinRetentionStore.Unpin(repo, "test", now, path));
+        Assert.Throws<IOException>(() => PinRetentionStore.PruneExpired(now, path));
+        Assert.True(repo.GetById("test")!.IsPinned);
+        Assert.Equal(invalid, File.ReadAllText(path));
+    }
+
     private CacheManagementService CreateManagementService(SqliteConnectionFactory factory, string pinStorePath, Func<DateTimeOffset> clock)
     {
         var cacheService = new CacheService(

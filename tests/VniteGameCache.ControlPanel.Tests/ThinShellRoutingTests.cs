@@ -1,3 +1,5 @@
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
 using VniteGameCache.ControlPanel;
 
 namespace VniteGameCache.ControlPanel.Tests;
@@ -5,6 +7,29 @@ namespace VniteGameCache.ControlPanel.Tests;
 public sealed class ThinShellRoutingTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"vgc-thin-shell-{Guid.NewGuid():N}");
+
+    [Theory]
+    [InlineData(GameLaunchModeOverride.Inherit, true, "跟随默认(MTool)")]
+    [InlineData(GameLaunchModeOverride.Direct, false, "直接启动")]
+    public void MTool_filter_respects_game_override(GameLaunchModeOverride mode, bool included, string label)
+    {
+        var item = new ThinShellCandidate("id", "v", "Game", ThinShellRouteKind.LegacyShared, mode, VgcLaunchMode.MTool, "", false);
+        Assert.Equal(label, item.LaunchMode);
+        Assert.Equal(included, ThinShellRouting.FilterCandidates([item], "未迁 MTool 游戏").Contains(item));
+    }
+
+    [Fact]
+    public void Withdrawal_only_removes_matching_pending_payload()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, ThinShellRouting.BuildRequestFileName("test"));
+        File.WriteAllText(path, "other");
+        ThinShellRouting.TryWithdrawRequest(path, "mine");
+        Assert.Equal("other", File.ReadAllText(path));
+        ThinShellRouting.TryWithdrawRequest(path, "other");
+        Assert.False(File.Exists(path));
+        ThinShellRouting.TryWithdrawRequest(path, "other");
+    }
 
     [Fact]
     public void ScanRoute_detects_v2_v1_legacy_and_invalid_ids()
@@ -34,9 +59,9 @@ public sealed class ThinShellRoutingTests : IDisposable
     {
         var items = new[]
         {
-            new ThinShellCandidate("g1", "11111111-1111-1111-1111-111111111111", "Alpha MTool", ThinShellRouteKind.LegacyShared, "MTool", "已缓存", false),
-            new ThinShellCandidate("g2", "22222222-2222-2222-2222-222222222222", "Beta Direct", ThinShellRouteKind.LegacyShared, "直接启动", "未缓存", false),
-            new ThinShellCandidate("g3", "33333333-3333-3333-3333-333333333333", "Gamma MTool V2", ThinShellRouteKind.V2Thin, "MTool", "已缓存", false)
+            new ThinShellCandidate("g1", "11111111-1111-1111-1111-111111111111", "Alpha MTool", ThinShellRouteKind.LegacyShared, GameLaunchModeOverride.MTool, VgcLaunchMode.Direct, "已缓存", false),
+            new ThinShellCandidate("g2", "22222222-2222-2222-2222-222222222222", "Beta Direct", ThinShellRouteKind.LegacyShared, GameLaunchModeOverride.Direct, VgcLaunchMode.Direct, "未缓存", false),
+            new ThinShellCandidate("g3", "33333333-3333-3333-3333-333333333333", "Gamma MTool V2", ThinShellRouteKind.V2Thin, GameLaunchModeOverride.MTool, VgcLaunchMode.Direct, "已缓存", false)
         };
 
         var unmigratedMTool = ThinShellRouting.FilterCandidates(items, "未迁 MTool 游戏");

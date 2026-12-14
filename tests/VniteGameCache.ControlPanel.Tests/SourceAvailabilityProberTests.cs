@@ -6,6 +6,22 @@ namespace VniteGameCache.ControlPanel.Tests;
 
 public sealed class SourceAvailabilityProberTests
 {
+    [Fact]
+    public void One_refresh_probes_each_directory_and_file_once_even_for_parallel_rows()
+    {
+        var calls = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        bool Probe(string path) => calls.AddOrUpdate(path, 1, (_, n) => n + 1) > 0;
+        var prober = new SourceAvailabilityProber(Probe, Probe);
+        Parallel.For(0, 266, _ =>
+        {
+            prober.ProbeDirectorySource(@"\\test\share\game", @"\\test\share\game\app.exe");
+            prober.ProbeArchiveSource(@"\\test\share\game.zip");
+        });
+        Assert.Equal(4, calls.Count);
+        Assert.All(calls.Values, count => Assert.Equal(1, count));
+        Assert.Equal((1, 0), prober.GetRootSummary());
+    }
+
     [Theory]
     [InlineData(@"\\nas-server\games\Folder\GameA", @"\\nas-server\games")]
     [InlineData(@"\\nas-server\games", @"\\nas-server\games")]

@@ -65,14 +65,14 @@ internal sealed partial class MainForm
             return;
         }
 
-        var recommended = BuildRecommendedActions(row, _sourcesProbed);
+        var recommended = BuildRecommendedActions(row, allowSourceProbe: false);
         _detailsText.Text =
             $"游戏名称：{row.Name}\r\n" +
             $"管理状态：{row.ManagedStatus}\r\n" +
             $"接管状态：{row.AdoptStatus}\r\n" +
             $"管理意图：{TranslateManagementIntent(row.ManagementIntent)}\r\n" +
             $"缓存状态：{row.CacheStatus}\r\n" +
-            (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : DescribeArchiveSourceSummary(row, _sourcesProbed) + "\r\n") +
+            (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : DescribeArchiveSourceSummary(row) + "\r\n") +
             (string.IsNullOrWhiteSpace(row.ArchivePath) ? "" : $"压缩包准备耗时：{DescribeArchivePreparation(row.CacheRoot)}\r\n") +
             $"启动模式：{row.LaunchMode}\r\n" +
             $"启动策略：{row.LaunchPolicy}\r\n" +
@@ -85,7 +85,7 @@ internal sealed partial class MainForm
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +
             $"最近游玩：{row.LastPlayed}\r\n" +
-            DescribeGameSpaceUsage(row, _sourcesProbed) + "\r\n" +
+            DescribeGameSpaceUsage(row) + "\r\n" +
             "\r\n身份\r\n" +
             $"Game ID：{row.GameId}\r\n" +
             $"Vnite ID：{row.VniteId}\r\n" +
@@ -101,7 +101,7 @@ internal sealed partial class MainForm
             $"状态扫描时间：{(_translationScanTimes.TryGetValue(row.GameId, out var scannedUtc) ? scannedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "未完成")}\r\n" +
             "提示：游戏目录变化后，此结果可能过期；右键可仅重新扫描这个游戏。\r\n" +
             "\r\nMTool\r\n" +
-            BuildMToolDetail(row, _sourcesProbed) +
+            BuildMToolDetail(row, allowSourceProbe: false) +
             "\r\n\r\n建议操作\r\n" +
             string.Join("\r\n", recommended.Select(item => $"- {item}"));
     }

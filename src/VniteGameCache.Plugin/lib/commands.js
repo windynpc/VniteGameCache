@@ -258,9 +258,13 @@ async function runControlCommandRequest() {
     const perGameResultPath = perGameRequestPath.replace(/-request[.]json$/i, '-result.json')
     let request = {}
     try {
-      request = JSON.parse(fs.readFileSync(perGameRequestPath, 'utf8'))
+      const payload = fs.readFileSync(perGameRequestPath, 'utf8')
+      // Claim before dispatch. If the panel withdrew the request, never run it.
+      fs.unlinkSync(perGameRequestPath)
+      request = JSON.parse(payload)
+      if (!request || typeof request !== 'object') throw Error('Invalid wrapper request')
     } catch (error) {
-      fs.rmSync(perGameRequestPath, { force: true })
+      if (error.code === 'ENOENT') return
       writeCommandResult(perGameResultPath, { ok: false, success: false, error: error.message })
       await log('control_panel_per_game_wrapper_request_invalid', { path: perGameRequestPath, error: error.message })
       return
@@ -268,6 +272,10 @@ async function runControlCommandRequest() {
 
     pluginState.autoAdoptRunning = true
     try {
+      const age = Date.now() - Date.parse(request.requested_utc)
+      if (!Number.isFinite(age) || age < 0 || age > 60000) {
+        throw Object.assign(Error('请求已过期或时间无效'), { code: 'request_expired' })
+      }
       const action = String(request.action || '').trim().toLowerCase()
       let result
       if (action === 'upgrade-runtime') {
@@ -311,7 +319,6 @@ async function runControlCommandRequest() {
     } finally {
       pluginState.autoAdoptRunning = false
     }
-    fs.rmSync(perGameRequestPath, { force: true })
     return
   }
 

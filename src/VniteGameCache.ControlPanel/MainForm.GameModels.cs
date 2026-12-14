@@ -27,29 +27,17 @@ internal sealed partial class MainForm
         !string.IsNullOrWhiteSpace(row.ArchivePath) &&
         !File.Exists(Path.Combine(row.CacheRoot, ".vgc-archive-ready.json"));
 
-    private static string DescribeGameSpaceUsage(GameRow row, bool allowSourceProbe = true)
+    private static string DescribeGameSpaceUsage(GameRow row)
     {
         var lines = new List<string> { "空间占用（不扫描游戏目录）：" };
         if (!string.IsNullOrWhiteSpace(row.ArchivePath))
         {
-            if (!allowSourceProbe)
+            lines.Add(row.ArchiveAvailable switch
             {
-                lines.Add("- 源压缩包：未探测（点击「刷新源状态」检查）");
-            }
-            else
-            {
-                try
-                {
-                    var source = new FileInfo(row.ArchivePath);
-                    lines.Add(source.Exists
-                        ? $"- 源压缩包：{ToMb(source.Length):N0} MB（当前文件大小；不属于缓存）"
-                        : "- 源压缩包：不可访问");
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-                {
-                    lines.Add("- 源压缩包：无法读取大小");
-                }
-            }
+                true => "- 源压缩包：可访问（不属于缓存）",
+                false => "- 源压缩包：不可访问",
+                null => "- 源压缩包：未探测（点击「刷新源状态」检查）"
+            });
         }
         lines.Add(Directory.Exists(row.CacheRoot)
             ? $"- 本地缓存：{row.CacheMb:N0} MB（数据库记录值，可能不是实时大小）"
@@ -72,30 +60,20 @@ internal sealed partial class MainForm
         return string.Join("\r\n", lines);
     }
 
-    private static string DescribeArchiveSourceSummary(GameRow row, bool allowSourceProbe = true)
+    private static string DescribeArchiveSourceSummary(GameRow row)
     {
-        if (!allowSourceProbe)
+        if (row.ArchiveAvailable is not bool available)
         {
             var preparation = ArchiveAwaitingExtraction(row)
                 ? "尚未解压（点击「刷新源状态」检查源包可达性）"
                 : "本地缓存已就绪（未探测源包）";
             return $"压缩包来源：未探测（本地优先模式）\r\n下次启动：{preparation}";
         }
-        try
-        {
-            var source = new FileInfo(row.ArchivePath);
-            var sourceStatus = source.Exists
-                ? $"可访问（{ToMb(source.Length):N0} MB，源包本身不计入缓存占用）"
-                : "不可访问；请检查磁盘连接或原路径";
-            var preparation = ArchiveAwaitingExtraction(row)
-                ? source.Exists ? "下次启动需要从源包解压到缓存" : "尚未解压，源包不可访问，暂时无法准备游戏"
-                : source.Exists ? "下次启动可使用现有缓存" : "现有缓存可能可用；清理后无法从原路径重建";
-            return $"压缩包来源：{sourceStatus}\r\n下次启动：{preparation}";
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return "压缩包来源：无法检查；请核对路径和访问权限\r\n下次启动：状态待确认";
-        }
+        var sourceStatus = available ? "可访问" : "不可访问；请检查磁盘连接或原路径";
+        var next = ArchiveAwaitingExtraction(row)
+            ? available ? "需要从源包解压到缓存" : "尚未解压，源包不可访问，暂时无法准备游戏"
+            : available ? "可使用现有缓存" : "现有缓存可能可用；清理后无法从原路径重建";
+        return $"压缩包来源：{sourceStatus}\r\n下次启动：{next}";
     }
 
     private static string DescribeArchivePreparation(string cacheRoot)
@@ -136,7 +114,9 @@ internal sealed partial class MainForm
         string ArchivePath = "",
         [property: System.ComponentModel.Browsable(false)] SessionExitStatus LaunchExitStatus = SessionExitStatus.Unknown,
         string LaunchPolicy = "智能",
-        string PinStatus = "");
+        string PinStatus = "",
+        [property: System.ComponentModel.Browsable(false)] GameLaunchModeOverride ModeOverride = GameLaunchModeOverride.Inherit,
+        [property: System.ComponentModel.Browsable(false)] bool? ArchiveAvailable = null);
 
     internal sealed record AdoptDiagnostics(
         string Status,

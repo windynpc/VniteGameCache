@@ -15,6 +15,12 @@ internal sealed class SourceAvailabilityProber
     private readonly Func<string, bool> _fileExists;
     private readonly ConcurrentDictionary<string, Lazy<bool>> _rootReachability = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, Lazy<bool>> _directories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<bool>> _files = new(StringComparer.OrdinalIgnoreCase);
+
+    private static Lazy<bool> Cached(ConcurrentDictionary<string, Lazy<bool>> cache, string path, Func<string, bool> probe) =>
+        cache.GetOrAdd(path, static (key, check) => new Lazy<bool>(() => SafeCheck(check, key)), probe);
+
     public SourceAvailabilityProber(
         Func<string, bool>? directoryExists = null,
         Func<string, bool>? fileExists = null)
@@ -67,11 +73,7 @@ internal sealed class SourceAvailabilityProber
             return false;
         }
 
-        var key = rootKey;
-        var lazy = _rootReachability.GetOrAdd(
-            key,
-            static (k, probe) => new Lazy<bool>(() => SafeCheck(probe, k), LazyThreadSafetyMode.ExecutionAndPublication),
-            _directoryExists);
+        var lazy = _rootReachability.GetOrAdd(rootKey, Cached(_directories, rootKey, _directoryExists));
         return lazy.Value;
     }
 
@@ -87,8 +89,8 @@ internal sealed class SourceAvailabilityProber
             return new SourceProbeResult(Probed: true, RootReachable: false, SourceExists: false, ExecutableExists: false, RootKey: rootKey);
         }
 
-        var sourceExists = SafeCheck(_directoryExists, sourceRoot);
-        var executableExists = sourceExists && !string.IsNullOrWhiteSpace(executablePath) && SafeCheck(_fileExists, executablePath);
+        var sourceExists = Cached(_directories, sourceRoot, _directoryExists).Value;
+        var executableExists = sourceExists && !string.IsNullOrWhiteSpace(executablePath) && Cached(_files, executablePath, _fileExists).Value;
         return new SourceProbeResult(Probed: true, RootReachable: true, SourceExists: sourceExists, ExecutableExists: executableExists, RootKey: rootKey);
     }
 
@@ -104,7 +106,7 @@ internal sealed class SourceAvailabilityProber
             return new SourceProbeResult(Probed: true, RootReachable: false, SourceExists: false, ExecutableExists: false, RootKey: rootKey);
         }
 
-        var archiveExists = SafeCheck(_fileExists, archivePath);
+        var archiveExists = Cached(_files, archivePath, _fileExists).Value;
         return new SourceProbeResult(Probed: true, RootReachable: true, SourceExists: archiveExists, ExecutableExists: true, RootKey: rootKey);
     }
 

@@ -17,6 +17,11 @@ saves.appendVniteSavePath = async request => {
   return { success: true }
 }
 saves.probeVniteSaveCapability = async () => ({})
+let migrations = 0
+require('../src/VniteGameCache.Plugin/lib/migration').migrateSingleEntryToPerGameWrapper = async () => {
+  migrations++
+  return { ok: true }
+}
 const { scheduleControlCommands, stopControlCommands } = require('../src/VniteGameCache.Plugin/lib/commands')
 
 async function main() {
@@ -42,7 +47,7 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 300))
     const started = Date.now()
     fs.writeFileSync(reqPath, JSON.stringify({
-      request_id: 'watch-test-1',
+      requested_utc: new Date().toISOString(), request_id: 'watch-test-1',
       action: 'unsupported-watch-probe'
     }), 'utf8')
 
@@ -61,6 +66,20 @@ async function main() {
     assert.strictEqual(payload.request_id, 'watch-test-1')
     assert.strictEqual(payload.ok, false)
 
+    const staleId = 'c'.repeat(32)
+    const stalePath = path.join(commandsRoot, 'per-game-wrapper-' + staleId + '-request.json')
+    const staleResult = stalePath.replace('-request.json', '-result.json')
+    fs.writeFileSync(stalePath, JSON.stringify({
+      request_id: staleId, action: 'migrate', requested_utc: new Date(Date.now() - 61000).toISOString()
+    }))
+    for (let i = 0; i < 60 && !fs.existsSync(staleResult); i++) await new Promise(resolve => setTimeout(resolve, 50))
+    const stale = JSON.parse(fs.readFileSync(staleResult, 'utf8'))
+    assert.strictEqual(stale.request_id, staleId)
+    assert.strictEqual(stale.success, false)
+    assert.strictEqual(stale.code, 'request_expired')
+    assert.ok(!fs.existsSync(stalePath))
+    assert.strictEqual(migrations, 0)
+
     // Verify paired per-request result files for concurrent per-game-wrapper-<id>-request.json items
     const reqIdA = 'a'.repeat(32)
     const reqIdB = 'b'.repeat(32)
@@ -68,8 +87,8 @@ async function main() {
     const reqPathB = path.join(commandsRoot, `per-game-wrapper-${reqIdB}-request.json`)
     const resPathA = path.join(commandsRoot, `per-game-wrapper-${reqIdA}-result.json`)
     const resPathB = path.join(commandsRoot, `per-game-wrapper-${reqIdB}-result.json`)
-    fs.writeFileSync(reqPathA, JSON.stringify({ request_id: reqIdA, action: 'unsupported-a' }), 'utf8')
-    fs.writeFileSync(reqPathB, JSON.stringify({ request_id: reqIdB, action: 'unsupported-b' }), 'utf8')
+    fs.writeFileSync(reqPathA, JSON.stringify({ requested_utc: new Date().toISOString(), request_id: reqIdA, action: 'unsupported-a' }), 'utf8')
+    fs.writeFileSync(reqPathB, JSON.stringify({ requested_utc: new Date().toISOString(), request_id: reqIdB, action: 'unsupported-b' }), 'utf8')
     let bothReceived = false
     for (let i = 0; i < 60; i++) {
       if (fs.existsSync(resPathA) && fs.existsSync(resPathB)) {

@@ -219,7 +219,7 @@ internal sealed partial class MainForm
             thinMenu.DropDownItems.Add("打开薄壳路由管理…", null, (_, _) => OpenThinShellManagerDialog(row.GameId));
             _gameMenu.Items.Add(thinMenu);
         }
-        var mtoolArtifact = DetectMToolArtifact(row.CacheRoot, _sourcesProbed ? ContentSourceRoot(row) : "");
+        var mtoolArtifact = DetectMToolArtifact(row.CacheRoot, "");
         if (mtoolArtifact?.Kind is "bat" or "exe")
         {
             AddMenuItem("打开 MTool/MCenter", OpenMToolCenter);

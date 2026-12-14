@@ -48,7 +48,9 @@ internal sealed partial class MainForm
         var thinLauncherRoot = Path.Combine(VgcSettingsStore.LocalAppDataRoot, "launchers-v2");
         var globalDefaultLaunchPolicy = VgcSettingsStore.Load().DefaultLaunchPolicy;
         var pinNow = DateTimeOffset.UtcNow;
-        var activePinExpirations = PinRetentionStore.ReadActiveExpirations(pinNow);
+        IReadOnlyDictionary<string, DateTimeOffset>? activePinExpirations;
+        try { activePinExpirations = PinRetentionStore.ReadActiveExpirations(pinNow); }
+        catch (IOException) { activePinExpirations = null; }
 
         var rows = games.AsParallel().AsOrdered().WithDegreeOfParallelism(4)
             .Select(game =>
@@ -141,7 +143,9 @@ internal sealed partial class MainForm
                     archive?.ArchivePath ?? "",
                     launchExitStatus,
                     FormatEffectiveLaunchPolicyBadge(game.LaunchPolicy, globalDefaultLaunchPolicy),
-                    PinRetentionStore.GetStatus(game, pinNow, activePinExpirations).DisplayLabel);
+                    activePinExpirations is null ? "固定记录不可读" : PinRetentionStore.GetStatus(game, pinNow, activePinExpirations).DisplayLabel,
+                    game.LaunchModeOverride,
+                    archive is not null && probeSources ? sourceExists : null);
             })
             .ToList();
 
@@ -257,7 +261,7 @@ internal sealed partial class MainForm
         return File.Exists(Path.Combine(game.CacheRoot, ".vgc-archive-ready.json")) ? "缓存就绪" : "已导入，等待解压";
     }
 
-    private static string TranslateLaunchModeOverride(GameLaunchModeOverride mode) => mode switch
+    internal static string TranslateLaunchModeOverride(GameLaunchModeOverride mode) => mode switch
     {
         GameLaunchModeOverride.Inherit => "跟随默认",
         GameLaunchModeOverride.Direct => "直接启动",

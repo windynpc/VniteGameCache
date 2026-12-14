@@ -7,54 +7,55 @@ namespace VniteGameCache.ControlPanel;
 
 internal sealed partial class MainForm
 {
-    private void LoadStatus() => LoadStatus(probeSources: false);
+    private int _statusGeneration;
 
-    private void LoadStatus(bool probeSources)
+    // Capture one snapshot. Only the returned delegate touches controls.
+    private Action PrepareStatus(bool probeSources)
     {
         var loadWatch = Stopwatch.StartNew();
-        try
-        {
-            _sourcesProbed = probeSources;
-            var settingsHealth = VgcSettingsStore.LoadWithDiagnostics();
-            SetSettingsStatus(settingsHealth);
-            var databaseOptions = new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath());
-            var factory = new SqliteConnectionFactory(databaseOptions);
-            var migrations = new MigrationRunner(factory);
-            migrations.Initialize();
+        var settingsHealth = VgcSettingsStore.LoadWithDiagnostics();
+        var databaseOptions = new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath());
+        var factory = new SqliteConnectionFactory(databaseOptions);
+        var migrations = new MigrationRunner(factory);
+        migrations.Initialize();
 
-            var databaseReadStarted = loadWatch.ElapsedMilliseconds;
-            var games = new GameRepository(factory).List();
-            var archives = new ArchiveSourceRepository(factory).List()
-                .ToDictionary(source => source.GameId, StringComparer.OrdinalIgnoreCase);
-            var databaseReadMs = loadWatch.ElapsedMilliseconds - databaseReadStarted;
-            var installedVersion = ReadInstalledPluginVersion();
-            var latestActivity = ReadLatestActivity();
-            var copyProgress = ReadLatestCopyProgress();
-            var diagnostics = ReadAdoptDiagnostics();
-            var residueDiagnostics = ReadTakeoverResidueDiagnostics();
-            var launchEvidence = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var launchStates = ReadLaunchStates(launchEvidence);
-            var totalCacheBytes = games.Sum(game => game.CacheSizeBytes);
-            var readyCount = games.Count(game => game.CacheStatus == CacheStatus.Ready);
-            var runningCount = games.Count(game => game.CacheStatus == CacheStatus.Running);
-            var failedCount = games.Count(game => game.CacheStatus == CacheStatus.Failed);
-            var rowBuildStarted = loadWatch.ElapsedMilliseconds;
-            var prober = probeSources ? new SourceAvailabilityProber() : null;
-            var rows = BuildRowsCore(games, archives, diagnostics, residueDiagnostics, launchStates, launchEvidence, probeSources, prober);
-            var rowBuildMs = loadWatch.ElapsedMilliseconds - rowBuildStarted;
-            rows = rows.Select(row =>
-            {
-                var hasLocalCache = !string.IsNullOrWhiteSpace(row.CacheRoot) && Directory.Exists(row.CacheRoot);
-                var translationStatus = ArchiveAwaitingExtraction(row)
-                    ? "压缩包未解压：能力待检测"
-                    : string.IsNullOrWhiteSpace(row.GameId) || (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))
-                        ? "无可扫描目录"
-                        : !probeSources && !hasLocalCache
-                            ? "未缓存（按需探源）"
-                            : "扫描中";
-                return row with { TranslationStatus = translationStatus };
-            }).ToList();
-            _pluginStatus.Text = DescribePluginInstallation(_projectRoot, installedVersion);
+        var databaseReadStarted = loadWatch.ElapsedMilliseconds;
+        var games = new GameRepository(factory).List();
+        var archives = new ArchiveSourceRepository(factory).List()
+            .ToDictionary(source => source.GameId, StringComparer.OrdinalIgnoreCase);
+        var databaseReadMs = loadWatch.ElapsedMilliseconds - databaseReadStarted;
+        var installedVersion = ReadInstalledPluginVersion();
+        var latestActivity = ReadLatestActivity();
+        var copyProgress = ReadLatestCopyProgress();
+        var diagnostics = ReadAdoptDiagnostics();
+        var residueDiagnostics = ReadTakeoverResidueDiagnostics();
+        var launchEvidence = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var launchStates = ReadLaunchStates(launchEvidence);
+        var totalCacheBytes = games.Sum(game => game.CacheSizeBytes);
+        var readyCount = games.Count(game => game.CacheStatus == CacheStatus.Ready);
+        var runningCount = games.Count(game => game.CacheStatus == CacheStatus.Running);
+        var failedCount = games.Count(game => game.CacheStatus == CacheStatus.Failed);
+        var rowBuildStarted = loadWatch.ElapsedMilliseconds;
+        var prober = probeSources ? new SourceAvailabilityProber() : null;
+        var rows = BuildRowsCore(games, archives, diagnostics, residueDiagnostics, launchStates, launchEvidence, probeSources, prober);
+        var rowBuildMs = loadWatch.ElapsedMilliseconds - rowBuildStarted;
+        rows = rows.Select(row =>
+        {
+            var hasLocalCache = !string.IsNullOrWhiteSpace(row.CacheRoot) && Directory.Exists(row.CacheRoot);
+            var translationStatus = ArchiveAwaitingExtraction(row)
+                ? "压缩包未解压：能力待检测"
+                : string.IsNullOrWhiteSpace(row.GameId) || (string.IsNullOrWhiteSpace(row.CacheRoot) && string.IsNullOrWhiteSpace(row.SourceRoot))
+                    ? "无可扫描目录"
+                    : !probeSources && !hasLocalCache
+                        ? "未缓存（按需探源）"
+                        : "扫描中";
+            return row with { TranslationStatus = translationStatus };
+        }).ToList();
+        var pluginDescription = DescribePluginInstallation(_projectRoot, installedVersion);
+        return () =>
+        {
+            SetSettingsStatus(settingsHealth);
+            _pluginStatus.Text = pluginDescription;
             _databaseStatus.Text = $"{databaseOptions.DatabasePath}；游戏 {games.Count} 个；Schema {Schema.CurrentVersion}";
             _cacheStatus.Text = $"Ready {readyCount}，Running {runningCount}，Failed {failedCount}，缓存占用 {ToMb(totalCacheBytes):N0} MB";
             _recentStatus.Text = latestActivity;
@@ -79,6 +80,15 @@ internal sealed partial class MainForm
             _databaseStatus.Text += $"；初始加载 {loadWatch.ElapsedMilliseconds} ms（数据库 {databaseReadMs}，游戏列表 {rowBuildMs}，{modeText}）";
             _databaseStatus.Text += "；翻译扫描中";
             StartTranslationStatusScan(rows, probeSources);
+        };
+    }
+
+    private void LoadStatus()
+    {
+        _statusGeneration++;
+        try
+        {
+            PrepareStatus(probeSources: false)();
         }
         catch (Exception error)
         {
@@ -108,31 +118,9 @@ internal sealed partial class MainForm
         UseWaitCursor = true;
         try
         {
-            await Task.Run(() =>
-            {
-                // Run the probe pass on a background thread so UI stays responsive.
-                var factory = new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath()));
-                new MigrationRunner(factory).Initialize();
-                var games = new GameRepository(factory).List();
-                var archives = new ArchiveSourceRepository(factory).List()
-                    .ToDictionary(source => source.GameId, StringComparer.OrdinalIgnoreCase);
-                var prober = new SourceAvailabilityProber();
-                foreach (var game in games)
-                {
-                    if (archives.TryGetValue(game.GameId, out var archive))
-                    {
-                        prober.ProbeArchiveSource(archive.ArchivePath);
-                    }
-                    else
-                    {
-                        prober.ProbeDirectorySource(game.SourceRoot, game.ExecutablePath);
-                    }
-                }
-            });
-            if (!IsDisposed)
-            {
-                LoadStatus(probeSources: true);
-            }
+            var generation = ++_statusGeneration;
+            var render = await Task.Run(() => PrepareStatus(probeSources: true));
+            if (!IsDisposed && generation == _statusGeneration) render();
         }
         catch (Exception error)
         {

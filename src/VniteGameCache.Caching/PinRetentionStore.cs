@@ -24,7 +24,7 @@ public static class PinRetentionStore
         [JsonPropertyName("schema_version")]
         public int SchemaVersion { get; init; } = 1;
 
-        [JsonPropertyName("expirations")]
+        [JsonRequired, JsonPropertyName("expirations")]
         public Dictionary<string, DateTimeOffset> Expirations { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
         [JsonPropertyName("updated_utc")]
@@ -35,9 +35,9 @@ public static class PinRetentionStore
 
     public static void SetPermanent(IGameRepository repository, string gameId, DateTimeOffset now, string? storePath = null)
     {
-        repository.UpdatePinned(gameId, isPinned: true, updatedUtc: now);
         var path = ResolvePath(storePath);
         var map = ReadExpirations(path);
+        repository.UpdatePinned(gameId, isPinned: true, updatedUtc: now);
         if (map.Remove(gameId))
         {
             WriteExpirations(path, map, now);
@@ -47,9 +47,9 @@ public static class PinRetentionStore
     public static DateTimeOffset SetTemporary(IGameRepository repository, string gameId, TimeSpan duration, DateTimeOffset now, string? storePath = null)
     {
         if (duration <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(duration), "Pin duration must be positive.");
-        repository.UpdatePinned(gameId, isPinned: false, updatedUtc: now);
         var path = ResolvePath(storePath);
         var map = ReadExpirations(path);
+        repository.UpdatePinned(gameId, isPinned: false, updatedUtc: now);
         var expiresUtc = now + duration;
         map[gameId] = expiresUtc;
         WriteExpirations(path, map, now);
@@ -58,9 +58,9 @@ public static class PinRetentionStore
 
     public static void Unpin(IGameRepository repository, string gameId, DateTimeOffset now, string? storePath = null)
     {
-        repository.UpdatePinned(gameId, isPinned: false, updatedUtc: now);
         var path = ResolvePath(storePath);
         var map = ReadExpirations(path);
+        repository.UpdatePinned(gameId, isPinned: false, updatedUtc: now);
         if (map.Remove(gameId))
         {
             WriteExpirations(path, map, now);
@@ -111,7 +111,6 @@ public static class PinRetentionStore
     public static int PruneExpired(DateTimeOffset now, string? storePath = null)
     {
         var path = ResolvePath(storePath);
-        if (!File.Exists(path)) return 0;
         var map = ReadExpirations(path);
         var expired = map.Where(pair => pair.Value <= now).Select(pair => pair.Key).ToArray();
         if (expired.Length == 0) return 0;
@@ -130,21 +129,24 @@ public static class PinRetentionStore
     private static Dictionary<string, DateTimeOffset> ReadExpirations(string path)
     {
         var result = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(path)) return result;
         try
         {
             var document = JsonSerializer.Deserialize<PinRetentionDocument>(File.ReadAllText(path), JsonOptions);
-            if (document?.Expirations is null) return result;
+            if (document?.Expirations is null || document.SchemaVersion != 1)
+                throw new JsonException("Invalid pin retention document.");
             foreach (var (key, value) in document.Expirations)
             {
-                if (!string.IsNullOrWhiteSpace(key))
-                {
-                    result[key] = value;
-                }
+                if (string.IsNullOrWhiteSpace(key)) throw new JsonException("Invalid game ID.");
+                result[key] = value;
             }
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return result;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
+            throw new IOException("pin_retention_unreadable：固定保留文件损坏或无法读取，请检查 pin-retention.json。", error);
         }
 
         return result;

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using VniteGameCache.Contracts;
+using VniteGameCache.Persistence;
 
 namespace VniteGameCache.ControlPanel;
 
@@ -16,9 +18,18 @@ internal sealed record ThinShellCandidate(
     string VniteId,
     string Name,
     ThinShellRouteKind Route,
-    string LaunchMode,
+    GameLaunchModeOverride ModeOverride,
+    VgcLaunchMode DefaultMode,
     string CacheStatus,
-    bool IsRunning);
+    bool IsRunning)
+{
+    public bool UsesMTool => ModeOverride == GameLaunchModeOverride.MTool ||
+        (ModeOverride == GameLaunchModeOverride.Inherit && DefaultMode == VgcLaunchMode.MTool);
+
+    public string LaunchMode => ModeOverride == GameLaunchModeOverride.Inherit
+        ? $"跟随默认({DefaultMode})"
+        : MainForm.TranslateLaunchModeOverride(ModeOverride);
+}
 
 internal sealed record ThinShellCommandResult(
     bool Success,
@@ -111,6 +122,16 @@ internal static class ThinShellRouting
         return JsonSerializer.Serialize(payload, RequestJsonOptions);
     }
 
+    public static void TryWithdrawRequest(string requestPath, string payload)
+    {
+        try
+        {
+            // The plugin removes the unique request before dispatching it.
+            if (File.ReadAllText(requestPath) == payload) File.Delete(requestPath);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
     public static ThinShellCommandResult ParseResult(string json)
     {
         using var document = JsonDocument.Parse(json);
@@ -141,7 +162,7 @@ internal static class ThinShellRouting
             "未迁 v2 游戏" => items.Where(item => item.Route != ThinShellRouteKind.V2Thin),
             "未迁 MTool 游戏" => items.Where(item =>
                 item.Route != ThinShellRouteKind.V2Thin &&
-                item.LaunchMode.Contains("MTool", StringComparison.OrdinalIgnoreCase)),
+                item.UsesMTool),
             "已迁 v2 薄壳" => items.Where(item => item.Route == ThinShellRouteKind.V2Thin),
             _ => items
         };
