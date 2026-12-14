@@ -584,3 +584,11 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 基于 08d7c5b。右键「本地差异与补丁」按需扫描，详情显示最近一次摘要。Agent 使用 cache-diff、patch-backup、patch-restore，均传 --game-id，还原另需 --confirm，可用 --bundle 指定受管包。重建不自动套用补丁，protected_local_patch 不自动到期。
 - 缺少可用哈希的同大小目录文件标为未核验。原位刷新前留副本，清理时保留，可能占用大量空间。同路径还原要求完整 SHA-256 基线。新压缩包解压时对成员计算哈希，增加本地读取量。保险箱多文件还原逐文件交换，异常时回滚，未验证断电恢复。
 - 隔离 Release 构建 0 警告 0 错误，全量 .NET 342 项通过。覆盖 Agent 子进程、隐藏窗口扫描和备份、版本及二次修改拒绝、旧隔离条目、目录联接、锁定与回滚。未实点还原确认框，未连接真实映射盘，未测大库性能。仅检查新增差异和合成数据，未比对生产标题。未打包、部署、合并或推送，止于 V2.3-2。
+
+## 2026-12-14 · V2.3 独立复核点
+
+- 本地开发分支 feat/v2.3-asset-safety-zscripter 基于 1b292b7。V2.3-1 存档雷达、时间线与恢复 08d7c5b，V2.3-2 本地差异与补丁保险箱 ec07b98，V2.3-3 MTool 词典注入 12dd638。未合并、推送或部署。
+- 交接目录保存在 ui-preferences.json。zscripter-preview、zscripter-export-preview 和 zscripter-export 可选 --bake-mtool 相对路径。默认不注入。仅 MV/MZ 本体支持，词典限制 8 MiB，要求非空扁平字符串映射。仅改写 ZIP 内白名单展示文本。回执含实际替换数和影响文件数，版本基线来自原 PC 文件。存档仍需单独确认。
+- scripts/build-release.ps1 通过。Release 与 Playnite net462 均为 0 警告 0 错误，.NET 全量 373 通过、0 跳过，较 313 新增 60 项（12、17、31）。npm test 与 npm run build 通过。python tests/upgrade-isolation.py 隔离模拟通过，ZIP 76/76，模拟部署 127/127，覆盖失败回滚、升级、在线备份及原生快照。薄壳 119808 字节，SHA-256 为 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15。
+- 候选沿用项目版本及文件名 release/VniteGameCache-v0.2.10-beta.1-win-x64.zip，SHA-256 为 CA36C1937DE6F6506B3C1023B4EFA7F158D6903DBA61A2F6DDB0B1DBAC7024E1。旧包与暂存产物保存在 artifacts/before-v23-ec07b98/。
+- 已测 Agent 子进程、控件默认状态、偏好降级、PC 文件逐字节哈希不变、损坏输入无残留、MV/MZ 双档位 Desktop Saves 格式模拟回传与撤销。未做手机真机、完整交互式导出或 Playnite 宿主验收。逐提交脱敏范围为新增差异与合成样本，未使用生产资料，未比对真实标题。保留前两组未测边界，等待独立复核。
