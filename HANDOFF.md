@@ -562,3 +562,13 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - `scripts/build-release.ps1` 成功（本次进程关闭 NuGetAudit），产物 `VniteGameCache-v0.2.10-beta.1-win-x64.zip`，SHA-256 `B2DE7A359AA4B8733F7FEB3D98CEBAEF96B70D81404EB2EBC9D347443122BBDF`。旧包保存在 `artifacts/before-p1-*`。
 - `python tests/upgrade-isolation.py` 通过，清单 76/76，部署哈希 127/127，隔离回滚、在线备份、原生薄壳运行 TestGame 和快照内容校验通过。`git diff --check main..HEAD` 通过。实现提交 288 行新增内容扫描有 2 行模拟 UNC 测试路径，未见真实私有路径、用户名、文件 URI、内网 IP 或凭据。
 - 未验证真实桌面批量勾选、在线 Vnite 迁移、休眠 NAS 与真实库刷新耗时。未部署，未修改生产库、NAS、main 或远端，未访问 Notion。后续仍需独立复核。
+
+## 2026-12-14 · V2.2 本机原子部署与实机闸口（待合入审阅）
+
+- 基线：`9d3ff3f`，发布包 `VniteGameCache-v0.2.10-beta.1-win-x64.zip` SHA-256 `B2DE7A359AA4B8733F7FEB3D98CEBAEF96B70D81404EB2EBC9D347443122BBDF`。部署脚本使用项目根目录而非当前发布目录，备份标签 `v22-9d3ff3f`。停机后相关进程和未结束会话均为 0；维护模式下 `-WhatIf` 退出码 0，所核对部署文件、运行指针、配置、主库的哈希及时间戳不变，未产生本次备份目录。
+- 原子升级成功；脚本验证包内 76 项，独立逐项复验本机部署 **127/127**，包括控制台/Agent、Vnite 宿主插件、76 字节指针和运行时 `b6f8f358dcb247543148d324c4e4c0d40b3c5082253d9716d063a528ceeb17db`。在线备份只读核验：integrity_check = ok、外键检查 0 行，Schema 6，266 个游戏及 266 条绑定。启动前库表双向逐行一致；实机后其余 265 条与备份双向一致。
+- A · Vnite 4.15.0 激活新插件，已迁 MTool 样本走旧薄壳到新运行时 Wrapper/Agent。点击停止后，观测的 11 个相关 PID 全部退出，Vnite 恢复「开始游戏」并记录 game:stopped；SQLite 恢复 Ready，未结束会话 0，exit_code 为 NULL，ExitStatus 为 ExternallyStopped，短回执为「SSD 缓存命中 → MTool 启动 → 已停止并恢复 Ready」。薄壳 119,808 字节、SHA-256 和修改时间均保持不变；已迁薄壳仍仅 1 个。
+- B · 新控制台按应用计时首次本地优先加载 541 ms，显示 Schema 6、266 个游戏和未唤醒 NAS 状态；系统深色模式实看可读。手动后台探源 2668 ms，其间窗口可继续读取；玩家视图本地搜索、固定保留、启动策略、今晚玩和薄壳切换入口均可见，随后切回专家视图。无独立 NAS 电源/网络抓包。
+- C · 只读查看：已迁 v2 筛选显示 1 条；未迁 MTool 筛选命中继承全局 MTool 的条目。仅为预览勾选 262 个可见筛选条目，显示预计 30,654 KiB（29.94 MiB）；清除选中并关闭弹窗，未执行迁移或回滚。
+- D · 以已部署 Agent 和新共享运行时 Wrapper 验证独立缓存副本。缓存就绪后令隔离源不可达，OfflineLaunch 正常退出 0，SQLite 回到 Ready，运行记录为「纯本地 SSD 缓存命中（未检查源更新） → 直接启动 → 游戏已退出」。未改变生产游戏启动策略。
+- E · 退出维护模式并回读确认，已清理本轮解压与隔离副本，不留测试 Pin、队列或策略改动。对 266 个生产标题和私有路径、账号名、凭据模式逐提交扫描，仅发现通用路径处理及合成测试路径，未发现生产标题及私有信息。`git diff --check main..HEAD` 通过。不改 NAS 原件、未批量迁移、未访问 Notion、未合并或推送。
