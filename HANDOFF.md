@@ -592,3 +592,10 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - scripts/build-release.ps1 通过。Release 与 Playnite net462 均为 0 警告 0 错误，.NET 全量 373 通过、0 跳过，较 313 新增 60 项（12、17、31）。npm test 与 npm run build 通过。python tests/upgrade-isolation.py 隔离模拟通过，ZIP 76/76，模拟部署 127/127，覆盖失败回滚、升级、在线备份及原生快照。薄壳 119808 字节，SHA-256 为 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15。
 - 候选沿用项目版本及文件名 release/VniteGameCache-v0.2.10-beta.1-win-x64.zip，SHA-256 为 CA36C1937DE6F6506B3C1023B4EFA7F158D6903DBA61A2F6DDB0B1DBAC7024E1。旧包与暂存产物保存在 artifacts/before-v23-ec07b98/。
 - 已测 Agent 子进程、控件默认状态、偏好降级、PC 文件逐字节哈希不变、损坏输入无残留、MV/MZ 双档位 Desktop Saves 格式模拟回传与撤销。未做手机真机、完整交互式导出或 Playnite 宿主验收。逐提交脱敏范围为新增差异与合成样本，未使用生产资料，未比对真实标题。保留前两组未测边界，等待独立复核。
+
+### 2026-12-14 V2.3 独立复核前修复（5966f08）
+
+- 目录同版本才判同路径覆写，保留显式新增补丁检查。真实 NULL 哈希索引按大小和 UTC 时间差不超过 2 秒判断，无法识别窗口内同大小改写。有哈希严格校验，非法哈希不降级。隔离保留缓存版本。已测 LRU、到期清理、补丁还原、跨版本刷新和取消续传。
+- 误删或空目录恢复跳过空备份，登记失败回滚。雷达补扫安全工作目录。词典跳过空白占位，重复键仍拒绝。已测本地 Outbox 同时导出存档和词典且原件不变。未实测 SMB、映射盘、手机或 Playnite 宿主。
+- Release 和 Playnite net462 均 0 警告 0 错误。.NET 392 通过、0 跳过，本轮新增 19，较 313 新增 79。npm test、npm run build、build-release.ps1、upgrade-isolation.py 均通过。ZIP 76/76，隔离部署 127/127，回滚、在线备份及原生快照通过。旧版、包内与模拟部署薄壳均为 119808 字节，完整 SHA-256 与上条一致。
+- release/VniteGameCache-v0.2.10-beta.1-win-x64.zip 的 SHA-256 为 553C52994D1A8728049DC976B633AAF578EFEDAF66E776AF65B820374DE689BA。旧产物在 artifacts/before-fixes-1b9c905/。逐提交检查新增差异，无授权真实标题样本，未比对生产标题。未部署、合并或推送，待独立复核。
