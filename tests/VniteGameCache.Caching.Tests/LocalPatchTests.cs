@@ -50,8 +50,42 @@ public sealed class LocalPatchTests : IDisposable
         new FileEntryRepository(factory).UpsertMany([new FileEntryRecord
         {
             GameId = game.GameId, RelativePath = name, SizeBytes = file.Length, ModifiedUtc = file.LastWriteTimeUtc,
-            FullHash = quick || unknown ? null : hash, QuickHash = quick ? hash : null, SourceRevision = 1
+            FullHash = quick || unknown ? null : hash, QuickHash = quick ? hash : unknown ? "invalid" : null, SourceRevision = 1
         }]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MatchingDigestIsRequiredEvenInsideTimestampTolerance(bool quick)
+    {
+        Original("data", quick);
+        var patch = Write("data", "new");
+        var vaultEntry = vault.Backup(game.GameId);
+        Write("data", "bad");
+        var original = new FileEntryRepository(factory).Get(game.GameId, "data")!;
+        File.SetLastWriteTimeUtc(patch, original.ModifiedUtc.UtcDateTime);
+        Assert.Null(vault.Restorable(game.GameId));
+        Assert.Throws<IOException>(() => vault.Restore(game.GameId, vaultEntry.Path));
+        Write("data", "old");
+        File.SetLastWriteTimeUtc(patch, original.ModifiedUtc.UtcDateTime.AddDays(-1));
+        Assert.Equal(vaultEntry.Path, vault.Restorable(game.GameId));
+        vault.Restore(game.GameId, vaultEntry.Path);
+        Assert.Equal("new", File.ReadAllText(patch));
+    }
+
+    [Fact]
+    public void UnhashedMatchingStampCannotDistinguishEditedBytes()
+    {
+        Original("data");
+        var rows = new FileEntryRepository(factory);
+        var original = rows.Get(game.GameId, "data")!;
+        rows.UpsertMany([original with { FullHash = null }]);
+        var path = Write("data", "new");
+        File.SetLastWriteTimeUtc(path, original.ModifiedUtc.UtcDateTime);
+        Assert.Empty(diff.Scan(game.GameId).Items);
+        rows.UpsertMany([original with { FullHash = new string('z', 64) }]);
+        Assert.Equal("Unknown", Assert.Single(diff.Scan(game.GameId).Items).Change);
     }
 
     [Theory]

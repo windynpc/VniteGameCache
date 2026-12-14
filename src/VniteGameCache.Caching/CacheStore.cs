@@ -129,8 +129,10 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
         var entry = repository.GetLatestRestorable(game.GameId, plan.CacheRoot);
         if (entry == null || entry.Reason is "protected_local_patch" or "auto_lru_user_data") return false;
         SaveRadar.EnsureLocalUnlinked(entry.QuarantinePath);
-        if (!Directory.Exists(entry.QuarantinePath) ||
-            new LocalCacheDiff(factory).Scan(game with { CacheRoot = entry.QuarantinePath }).HasPatches)
+        if (!Directory.Exists(entry.QuarantinePath)) return false;
+        var quarantined = CacheManagementService.QuarantinedGame(game, entry.QuarantinePath);
+        var audit = new LocalCacheDiff(factory).Scan(quarantined);
+        if (audit.HasPatches || audit.SkippedIndexedFiles)
         {
             return false;
         }

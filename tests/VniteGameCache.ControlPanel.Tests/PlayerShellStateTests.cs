@@ -31,6 +31,7 @@ public sealed class PlayerShellStateTests
         var pair = MainForm.BakeControls(preview);
         using var bake = pair.Bake;
         using var dictionaries = pair.Dictionaries;
+        Assert.Equal("注入 MTool 词典（实验性 · 仅写入导出 ZIP，不改 PC 缓存与 NAS 原件）", bake.Text);
         Assert.False(bake.Checked);
         Assert.False(dictionaries.Enabled);
         Assert.Equal("A翻译.json", dictionaries.SelectedItem);

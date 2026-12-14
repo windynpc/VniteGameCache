@@ -8,12 +8,94 @@ namespace VniteGameCache.Caching.Tests;
 public sealed class CachingTests
 {
     [Fact]
+    public async Task NullHashIndexMatchesFreshCopyAndLruReclaimsBody()
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        var entries = new FileEntryRepository(fixture.Factory).ListByGame("game-1");
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, entry => { Assert.Null(entry.FullHash); Assert.Null(entry.QuickHash); });
+        Assert.Equal(CacheResultStatus.Success, (await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"))).Status);
+        var report = new LocalCacheDiff(fixture.Factory).Scan("game-1");
+        Assert.Empty(report.Items);
+        Assert.False(report.HasUnverified);
+        var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(1, 0), 1);
+        Assert.Single(result.Deleted);
+        Assert.True(result.PermanentlyDeletedBytes >= entries.Sum(e => e.SizeBytes));
+        Assert.Equal(0, result.MovedToQuarantineBytes);
+        Assert.Empty(new QuarantineRepository(fixture.Factory).ListByGame("game-1"));
+    }
+
+    [Fact]
+    public async Task CleanQuarantineExpiresAfterCacheRevisionReset()
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"));
+        var entry = fixture.Management.ClearCache(new CacheClearRequest("game-1")).QuarantineEntry!;
+        Assert.Equal(0, fixture.Games.GetById("game-1")!.CacheRevision);
+        using var db = fixture.Factory.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE quarantine_entries SET created_utc='2000-01-01T00:00:00.0000000Z'";
+        cmd.ExecuteNonQuery();
+        Assert.Equal(1, fixture.Management.CleanupExpiredQuarantine(30).DeletedCount);
+        Assert.False(Directory.Exists(entry.QuarantinePath));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NullHashOverwriteCanBeRestoredAfterCleanRebuild(bool sameSize)
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"));
+        var path = Path.Combine(fixture.CacheRoot, "data.bin");
+        var stamp = File.GetLastWriteTimeUtc(path);
+        var audit = new LocalCacheDiff(fixture.Factory);
+        File.SetLastWriteTimeUtc(path, stamp.AddSeconds(-2));
+        Assert.Empty(audit.Scan("game-1").Items);
+        var changed = sameSize ? "patched!" : "longer patch";
+        File.WriteAllText(path, changed);
+        File.SetLastWriteTimeUtc(path, sameSize ? stamp.AddSeconds(2).AddTicks(1) : stamp);
+        Assert.Equal("LocalPatchOrMod", Assert.Single(audit.Scan("game-1").Items).Kind);
+        var vault = new LocalPatchVault(fixture.Factory);
+        var bundle = vault.Backup("game-1");
+        Assert.True((await fixture.Management.CleanRebuildAsync("game-1")).Cleared);
+        Assert.NotNull(vault.Restorable("game-1"));
+        Assert.Equal("data.bin", File.ReadAllText(path));
+        vault.Restore("game-1", bundle.Path);
+        Assert.Equal(changed, File.ReadAllText(path));
+    }
+
+    [Theory]
+    [InlineData("mods")]
+    [InlineData("patch")]
+    [InlineData("patches")]
+    public async Task PartialCacheStillProtectsExplicitAdditions(string folder)
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateSource("Game.exe");
+        fixture.CreateGameAndIndex();
+        var path = Directory.CreateDirectory(Path.Combine(fixture.CacheRoot, folder)).FullName;
+        File.WriteAllText(Path.Combine(fixture.CacheRoot, "Game.exe"), "par");
+        File.WriteAllText(Path.Combine(path, "extra.dat"), "local");
+        var report = new LocalCacheDiff(fixture.Factory).Scan("game-1");
+        Assert.Equal(folder + "/extra.dat", Assert.Single(report.Items).RelativePath);
+        Assert.Equal("local_patch_review", (await fixture.Cache.PrepareCacheAsync(new(Guid.NewGuid(), "game-1"))).ErrorCode);
+        Assert.Equal(0, fixture.Runner.CallCount);
+    }
+
+    [Fact]
     public void LocalPatchLruRetainsOverwriteAndBlocksExpiry()
     {
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
         fixture.CreateSource("Game.exe", "data.bin");
         fixture.CreateGameAndIndex();
-        fixture.CopyIndexedOriginals();
+        fixture.CopyIndexedOriginals(withHash: true);
         File.WriteAllText(Path.Combine(fixture.CacheRoot, "data.bin"), "changed!");
         fixture.Games.Update(fixture.Games.GetById("game-1")! with { CacheStatus = CacheStatus.Ready, CacheSizeBytes = 16 });
         var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(1, 0), 1);
@@ -55,7 +137,7 @@ public sealed class CachingTests
         using var fixture = TestFixture.Create();
         fixture.CreateSource("Game.exe", "data.bin");
         fixture.CreateGameAndIndex();
-        fixture.CopyIndexedOriginals();
+        fixture.CopyIndexedOriginals(withHash: true);
         var slot = Path.Combine(fixture.CacheRoot, "data.bin");
         File.WriteAllText(slot, "changed!");
         Assert.Equal("local_patch_review", (await fixture.Management.QuickRefreshAsync("game-1")).ErrorCode);
@@ -205,7 +287,11 @@ public sealed class CachingTests
         fixture.CreateGameAndIndex();
         await fixture.Cache.PrepareCacheAsync(new CacheRequest(Guid.NewGuid(), "game-1"));
         fixture.CreateSource("patch.dat");
+        File.WriteAllText(Path.Combine(fixture.SourceRoot, "Game.exe"), "revision two");
         fixture.IndexAgain();
+        var audit = new LocalCacheDiff(fixture.Factory).Scan("game-1");
+        Assert.True(audit.SkippedIndexedFiles);
+        Assert.False(audit.HasPatches);
         fixture.Runner.Reset();
 
         var result = await fixture.Cache.PrepareCacheAsync(new CacheRequest(Guid.NewGuid(), "game-1"));
@@ -213,6 +299,7 @@ public sealed class CachingTests
         Assert.Equal(CacheResultStatus.Success, result.Status);
         Assert.True(result.RobocopyCalled);
         Assert.Equal(1, fixture.Runner.CallCount);
+        Assert.Equal("revision two", File.ReadAllText(Path.Combine(fixture.CacheRoot, "Game.exe")));
         Assert.Equal(2, fixture.Games.GetById("game-1")!.CacheRevision);
         Assert.True(File.Exists(Path.Combine(fixture.CacheRoot, "patch.dat")));
     }
@@ -648,8 +735,7 @@ public sealed class CachingTests
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => reads.Count > 0 ? reads.Dequeue() : 120);
         fixture.CreateSource("Game.exe");
         fixture.CreateGameAndIndex();
-        Directory.CreateDirectory(fixture.CacheRoot);
-        File.WriteAllText(Path.Combine(fixture.CacheRoot, "Game.exe"), "exe");
+        fixture.CopyIndexedOriginals();
         fixture.Games.Update(fixture.Games.GetById("game-1")! with
         {
             CacheStatus = CacheStatus.Ready,
@@ -1083,7 +1169,7 @@ public sealed class CachingTests
             {
                 CancelNext = false;
                 Directory.CreateDirectory(command.CacheRoot);
-                File.WriteAllText(Path.Combine(command.CacheRoot, "partial.tmp"), "partial");
+                File.WriteAllText(Path.Combine(command.CacheRoot, "Game.exe"), "par");
                 return Task.FromResult(new RobocopyResult(16, Cancelled: true, []));
             }
 
@@ -1400,7 +1486,7 @@ public sealed class CachingTests
             }
         }
 
-        public void CopyIndexedOriginals(string? destination = null)
+        public void CopyIndexedOriginals(string? destination = null, bool withHash = false)
         {
             var entries = new FileEntryRepository(Factory);
             foreach (var row in entries.ListByGame("game-1"))
@@ -1409,8 +1495,16 @@ public sealed class CachingTests
                 var target = Path.Combine(destination ?? CacheRoot, row.RelativePath);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.Copy(original, target);
-                entries.UpsertMany([row with { FullHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(original))) }]);
+                Assert.Null(row.FullHash);
+                Assert.Null(row.QuickHash);
+                if (withHash)
+                {
+                    var hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(original));
+                    entries.UpsertMany([row with { FullHash = Convert.ToHexString(hash) }]);
+                }
             }
+            var game = Games.GetById("game-1")!;
+            Games.Update(game with { CacheRevision = game.SourceRevision });
         }
 
         public void CreateGameAndIndex(string executableRelativePath = "Game.exe", string? workingRelativePath = null)

@@ -122,7 +122,26 @@ public static class SaveRadar
         var results = new List<ExistingSave>();
         var cache = !string.IsNullOrWhiteSpace(game.CacheRoot) && Path.IsPathFullyQualified(game.CacheRoot) &&
             !game.CacheRoot.Split('/', '\\').Contains("..");
-        var roots = cache ? Roots(game.CacheRoot, engines, [], users) : [];
+        var roots = new List<RadarRoot>();
+        if (cache)
+        {
+            roots.AddRange(Roots(game.CacheRoot, engines, [], users));
+            var working = game.WorkingDirectoryRelativePath;
+            if (!string.IsNullOrWhiteSpace(working) && working != "." && !Path.IsPathRooted(working))
+            {
+                try
+                {
+                    var relative = LocalCacheDiff.Relative(working.TrimEnd('/', '\\'));
+                    var nested = Path.GetFullPath(relative, game.CacheRoot);
+                    if (IsBelow(game.CacheRoot, nested) && !relative.Split('/').Any(Noise))
+                        roots.AddRange(Roots(nested, engines, [], users));
+                }
+                catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException)
+                {
+                    // Ignore invalid metadata. TryScan validates each candidate's entire ancestor chain.
+                }
+            }
+        }
         var attributed = new List<RadarRoot>();
         foreach (var path in vniteSavePaths.Take(32))
         {

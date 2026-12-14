@@ -215,7 +215,7 @@ internal sealed partial class MainForm
         if (dictionaries.Items.Count > 0) dictionaries.SelectedIndex = 0;
         var bake = new CheckBox
         {
-            Text = "注入 MTool 词典（仅修改导出 ZIP，不改 PC 或 NAS，不同步存档）",
+            Text = "注入 MTool 词典（实验性 · 仅写入导出 ZIP，不改 PC 缓存与 NAS 原件）",
             Checked = false, Enabled = dictionaries.Items.Count > 0, AutoSize = true
         };
         return (bake, dictionaries);

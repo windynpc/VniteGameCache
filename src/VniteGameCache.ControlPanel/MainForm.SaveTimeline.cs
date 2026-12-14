@@ -158,11 +158,12 @@ internal sealed partial class MainForm
         {
             if (SelectedId() is not { } selected || history.SelectedIndex < 0) return;
             var point = points[history.SelectedIndex];
-            if (MessageBox.Show(dialog, $"将先自动备份当前存档，再完整替换为所选快照。确认恢复？\n{point.ArchivePath}\n目标：{registered[profiles.SelectedIndex].ResolvedPath}",
+            if (MessageBox.Show(dialog, $"将先自动备份现有存档（缺失或空目录时跳过），再完整替换为所选快照。确认恢复？\n{point.ArchivePath}\n目标：{registered[profiles.SelectedIndex].ResolvedPath}",
                 "确认恢复", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            await Task.Run(() => service.RestoreFromManagedArchive(selected, point.ArchivePath));
+            var result = await Task.Run(() => service.RestoreFromManagedArchive(selected, point.ArchivePath));
             await History();
-            MessageBox.Show(dialog, "已恢复，原存档可在「恢复前」记录中找到。", dialog.Text);
+            MessageBox.Show(dialog, result.PreRestoreBackup.BackupId == "skipped_empty"
+                ? "已恢复。原存档缺失或为空，已跳过备份。" : "已恢复，原存档可在「恢复前」记录中找到。", dialog.Text);
         })));
         actions.Controls.Add(CreateButton("打开快照目录", (_, _) =>
         {

@@ -89,6 +89,7 @@ public sealed class SaveRadarTests : IDisposable
             var target = Directory.CreateDirectory(Path.Combine(unrelated, "save")).FullName;
             Write(target, "slot", "data", now);
             Assert.Empty(SaveRadar.ScanExisting(game, [], []));
+            Assert.Empty(SaveRadar.ScanExisting(game with { CacheRoot = cache, WorkingDirectoryRelativePath = "link" }, [], []));
             Assert.Null(SaveRadar.TryScan(link, Timeout, out var diagnostic));
             Assert.NotNull(diagnostic);
         }

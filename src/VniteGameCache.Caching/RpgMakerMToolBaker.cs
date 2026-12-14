@@ -41,9 +41,11 @@ internal sealed class RpgMakerMToolBaker
         if (document.RootElement.ValueKind != JsonValueKind.Object) throw new IOException("词典必须是扁平 JSON 对象。");
         foreach (var pair in document.RootElement.EnumerateObject())
         {
-            if (string.IsNullOrWhiteSpace(pair.Name) || pair.Value.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(pair.Value.GetString())) throw new IOException("词典键值必须为非空字符串。");
-            words.Add(pair.Name, pair.Value.GetString()!);
+            // Strict rejects duplicates before placeholders are filtered.
+            if (pair.Value.ValueKind != JsonValueKind.String) throw new IOException("词典值必须为字符串。");
+            var translation = pair.Value.GetString();
+            if (string.IsNullOrWhiteSpace(pair.Name) || string.IsNullOrWhiteSpace(translation)) continue;
+            words.Add(pair.Name, translation);
         }
         if (words.Count == 0) throw new IOException("词典没有有效词条。");
     }

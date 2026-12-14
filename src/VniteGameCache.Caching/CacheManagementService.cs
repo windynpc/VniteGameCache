@@ -122,7 +122,9 @@ public sealed partial class CacheManagementService(
         var quarantineRoot = Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine");
         SaveRadar.EnsureLocalUnlinked(quarantineRoot);
         Directory.CreateDirectory(quarantineRoot);
-        var quarantinePath = LocalCacheDiff.Under(quarantineRoot, $"{Guid.NewGuid():N}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}");
+        // Clear resets games.cache_revision. Keep the quarantined copy's revision with its managed path.
+        var quarantinePath = LocalCacheDiff.Under(quarantineRoot,
+            $"{Guid.NewGuid():N}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-rev{game.CacheRevision}");
         Directory.Move(game.CacheRoot, quarantinePath);
 
         var entry = new QuarantineEntryRecord

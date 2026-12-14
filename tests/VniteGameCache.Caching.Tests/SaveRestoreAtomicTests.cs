@@ -37,8 +37,62 @@ public sealed class SaveRestoreAtomicTests : IDisposable
     private string Profile(string path) => _service.AddOrUpdate(new(_gameId, "Save", SaveProfileSourceType.Absolute,
         path, Path.Combine(_root, "managed"))).SaveProfileId;
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void DeletedTargetRestoresWithoutCreatingEmptyBackup(bool single, bool fail)
+    {
+        var slot = Path.Combine(_saveDir, "slot.sav");
+        File.WriteAllText(slot, "original");
+        var id = Profile(single ? slot : _saveDir);
+        var saved = _service.SnapshotNow(id);
+        File.Delete(slot);
+        if (!single) Directory.Delete(_saveDir);
+        Assert.ThrowsAny<IOException>(() => _service.SnapshotNow(id));
+        if (fail)
+        {
+            using var db = _factory.OpenConnection();
+            using var command = db.CreateCommand();
+            command.CommandText = "CREATE TRIGGER fail_restore BEFORE UPDATE OF last_restore_utc ON save_profiles BEGIN SELECT RAISE(ABORT,'forced'); END;";
+            command.ExecuteNonQuery();
+            Assert.Throws<SqliteException>(() => _service.RestoreFromManagedArchive(id, saved.BackupPath));
+            Assert.False(File.Exists(slot));
+            Assert.Equal(single, Directory.Exists(_saveDir));
+        }
+        else
+        {
+            var result = _service.RestoreFromManagedArchive(id, saved.BackupPath);
+            Assert.Equal("skipped_empty", result.PreRestoreBackup.BackupId);
+            Assert.Equal("original", File.ReadAllText(slot));
+        }
+        Assert.Single(new SaveBackupRepository(_factory).ListByProfile(id));
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(saved.BackupPath)!, "*.zip"));
+        Assert.Empty(Directory.GetFileSystemEntries(_root, ".vgc-save-*", SearchOption.AllDirectories));
+    }
+
     [Fact]
-    public void IncludesLegacyManualAndBeforeImportAndRefusesEmptyCurrentTree()
+    public void ExistingScanIncludesOnlySafeNestedWorkingDirectory()
+    {
+        var game = new GameRepository(_factory).GetById(_gameId)!;
+        var folder = Directory.CreateDirectory(Path.Combine(game.CacheRoot, "nested", "web", "www", "save")).FullName;
+        File.WriteAllText(Path.Combine(folder, "slot"), "progress");
+        var working = game with { WorkingDirectoryRelativePath = @"nested\web" };
+        var result = Assert.Single(SaveRadar.ScanExisting(working, ["RPG Maker MV"], []));
+        Assert.Equal(folder, result.Path);
+        Assert.True(result.EngineMatch);
+        Assert.Equal(8, result.TotalBytes);
+        foreach (var unsafePath in new[] { ".", @"nested\other\..\web", @"..\game\nested\web",
+                     Path.Combine(game.CacheRoot, "nested", "web"), @"\\invalid\share" })
+            Assert.Empty(SaveRadar.ScanExisting(game with { WorkingDirectoryRelativePath = unsafePath }, [], []));
+        var duplicate = Directory.CreateDirectory(Path.Combine(game.CacheRoot, "www", "save")).FullName;
+        File.WriteAllText(Path.Combine(duplicate, "slot"), "one");
+        Assert.Single(SaveRadar.ScanExisting(game with { WorkingDirectoryRelativePath = "www" }, [], []));
+    }
+
+    [Fact]
+    public void IncludesLegacyManualAndBeforeImportAndRestoresEmptyCurrentTree()
     {
         var target = Path.Combine(_saveDir, "slot");
         File.WriteAllText(target, "original");
@@ -50,8 +104,11 @@ public sealed class SaveRestoreAtomicTests : IDisposable
         var points = new SaveTimeline(_factory).List(id);
         Assert.Equal(["BeforeImport", "Manual"], points.Select(p => p.Source));
         File.Delete(target);
-        Assert.Throws<IOException>(() => _service.RestoreFromManagedArchive(id, legacy.BackupPath));
-        Assert.False(File.Exists(target));
+        Assert.Throws<IOException>(() => _service.SnapshotNow(id));
+        var restored = _service.RestoreFromManagedArchive(id, legacy.BackupPath);
+        Assert.Equal("skipped_empty", restored.PreRestoreBackup.BackupId);
+        Assert.Equal("original", File.ReadAllText(target));
+        Assert.Equal(2, new SaveBackupRepository(_factory).ListByProfile(id).Count);
     }
 
     [Fact]

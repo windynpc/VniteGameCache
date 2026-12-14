@@ -59,6 +59,34 @@ public sealed partial class ZScripterHandoffTests
     }
 
     [Fact]
+    public void OutboxWithSavesSkipsPlaceholdersAndLeavesCacheAndSourceIntact()
+    {
+        using var sample = new Sample();
+        sample.Write(DictionaryFile, """{"":""," ":" ","untranslated":"","original":"译文","other":"   "}""");
+        sample.Write("data/System.json", """{"gameTitle":"original","currencyUnit":"untranslated","elements":["other",""]}""");
+        sample.Write("save/file1.rmmzsave", "progress");
+        var source = Snapshot(sample.Game.SourceRoot);
+        var cache = Snapshot(sample.Game.CacheRoot);
+        var options = Baked with { SaveDirectory = "save" };
+        var preview = sample.Service.PreviewExport(sample.Game.GameId, options);
+        Assert.True(preview.Ready);
+        Assert.Equal(1, Assert.Single(preview.Translations).Entries);
+        Assert.Equal(1, preview.Replacements);
+        var result = sample.Service.Export(sample.Game.GameId, options, sample.Handoff, outbox: true);
+        Assert.Equal(Path.Combine(sample.Handoff, "Outbox"), Path.GetDirectoryName(result.ZipPath));
+        Assert.Equal(1, result.Replacements);
+        Assert.Equal(1, result.AffectedFiles);
+        using var zip = ZipFile.OpenRead(result.ZipPath);
+        var system = JsonNode.Parse(ReadEntry(zip, "data/System.json"))!;
+        Assert.Equal("译文", (string?)system["gameTitle"]);
+        Assert.Equal("untranslated", (string?)system["currencyUnit"]);
+        Assert.Equal("other", (string?)system["elements"]![0]);
+        Assert.Equal("progress", ReadEntry(zip, "save/file1.rmmzsave"));
+        Assert.Equal(source, Snapshot(sample.Game.SourceRoot));
+        Assert.Equal(cache, Snapshot(sample.Game.CacheRoot));
+    }
+
+    [Fact]
     public void OversizedDictionaryAndSavesOnlyAreRefused()
     {
         using var sample = new Sample();
@@ -203,6 +231,9 @@ public sealed partial class ZScripterHandoffTests
     }
 
     [Theory]
+    [InlineData("""{"a":"","a":"ok"}""")]
+    [InlineData("""{"":"", "ok":"译文", "bad":false}""")]
+    [InlineData("""{"":true, "ok":"译文"}""")]
     [InlineData("{}")]
     [InlineData("[]")]
     [InlineData("{")]

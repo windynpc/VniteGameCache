@@ -13,7 +13,7 @@ public static partial class AgentProgram
             var scan = args[0] == "save-scan-existing";
             var id = RequireOption(args, scan ? "--game-id" : "--profile-id");
             if (restore && !args.Contains("--confirm"))
-                throw new ArgumentException("恢复将先自动备份、再替换当前存档。确认后请加 --confirm");
+                throw new ArgumentException("恢复将先自动备份现有存档（缺失或空目录时跳过），再替换当前存档。确认后请加 --confirm");
             var database = ResolveDatabasePath(args);
             if (!File.Exists(database))
             {

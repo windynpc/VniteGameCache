@@ -7,7 +7,8 @@ namespace VniteGameCache.Caching;
 public sealed record LocalDifference(string RelativePath, string Kind, string Change, long SizeBytes, DateTime ModifiedUtc);
 public sealed record LocalAudit(string? SourceFingerprint, IReadOnlyList<LocalDifference> Items, bool SkippedLinks)
 {
-    public bool HasUnverified => SourceFingerprint == null || SkippedLinks || Items.Any(i => i.Change == "Unknown");
+    public bool SkippedIndexedFiles { get; init; }
+    public bool HasUnverified => SourceFingerprint == null || SkippedIndexedFiles || SkippedLinks || Items.Any(i => i.Change == "Unknown");
     public bool HasPatches => Items.Any(i => i.Kind == "LocalPatchOrMod");
 }
 
@@ -100,13 +101,19 @@ public sealed class LocalCacheDiff(SqliteConnectionFactory factory)
     internal static string? Compare(FileInfo file, Original original)
     {
         if (file.Length != original.Size) return "Modified";
-        // Only SHA-256 is defined locally. Unknown quick-hash encodings cannot prove equality.
-        if (!IsDigest(original.Full) && !IsDigest(original.Quick))
-            return original.Archive && file.LastWriteTimeUtc.Ticks != original.Stamp ? "Modified" : "Unknown";
+        if (original.Full == null && original.Quick == null)
+        {
+            if (original.Archive) return file.LastWriteTimeUtc.Ticks != original.Stamp ? "Modified" : "Unknown";
+            // CommitFullScan leaves both hashes NULL. Robocopy preserves the source timestamp.
+            if (original.Stamp <= 0) return "Unknown";
+            return Math.Abs(file.LastWriteTimeUtc.Ticks - original.Stamp) <= 2 * TimeSpan.TicksPerSecond ? null : "Modified";
+        }
+        var full = IsDigest(original.Full);
+        var quick = IsDigest(original.Quick);
+        if (!full && !quick) return "Unknown";
         var actual = TranslationAssets.Hash(file.FullName);
-        if (IsDigest(original.Full) && !Names.Equals(actual, original.Full) ||
-            IsDigest(original.Quick) && !Names.Equals(actual, original.Quick)) return "Modified";
-        return null;
+        if (full && !Names.Equals(actual, original.Full) || quick && !Names.Equals(actual, original.Quick)) return "Modified";
+        return original.Full != null && !full || original.Quick != null && !quick ? "Unknown" : null;
     }
 
     internal static string Kind(string relative, bool overwrite, FileRole? role = null)
@@ -129,6 +136,8 @@ public sealed class LocalCacheDiff(SqliteConnectionFactory factory)
         var baseline = Load(game);
         var result = new List<LocalDifference>();
         var links = false;
+        var current = game.CacheRevision > 0 && game.CacheRevision == game.SourceRevision;
+        var skippedIndexed = false;
         var pending = new Stack<DirectoryInfo>();
         if (Directory.Exists(game.CacheRoot)) pending.Push(new(game.CacheRoot));
         else return new(null, [], false);
@@ -143,6 +152,12 @@ public sealed class LocalCacheDiff(SqliteConnectionFactory factory)
                 var file = (FileInfo)item;
                 var path = Relative(Path.GetRelativePath(game.CacheRoot, file.FullName));
                 baseline.Files.TryGetValue(path, out var original);
+                // A partial copy or an older revision is not evidence of a local overwrite.
+                if (!current && original is { Archive: false })
+                {
+                    skippedIndexed = true;
+                    continue;
+                }
                 var change = original != null ? Compare(file, original) : baseline.Fingerprint == null ? "Unknown" : "Added";
                 if (change == null) continue;
                 var kind = Kind(path, change == "Modified", original?.Role);
@@ -150,7 +165,8 @@ public sealed class LocalCacheDiff(SqliteConnectionFactory factory)
                 result.Add(new(path, kind, change, file.Length, file.LastWriteTimeUtc));
             }
         }
-        return new(baseline.Fingerprint, result.OrderBy(i => i.RelativePath, Names).ToArray(), links);
+        return new(baseline.Fingerprint, result.OrderBy(i => i.RelativePath, Names).ToArray(), links)
+            { SkippedIndexedFiles = skippedIndexed };
     }
 
     internal static bool Noise(string name) =>

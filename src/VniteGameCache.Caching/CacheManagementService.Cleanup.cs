@@ -238,7 +238,7 @@ public sealed partial class CacheManagementService
                     }
 
                     var game = gameRepository.GetById(entry.GameId);
-                    var report = game == null ? null : new LocalCacheDiff(factory).Scan(game with { CacheRoot = entry.QuarantinePath });
+                    var report = game == null ? null : new LocalCacheDiff(factory).Scan(QuarantinedGame(game, entry.QuarantinePath));
                     var status = report?.Items.Any(i => i.Kind == "Translation") == true ? "protected_local_translation" :
                         report?.Items.Any(i => i.Kind == "Save") == true ? "protected_save_data" :
                         report == null || report.HasUnverified || report.HasPatches ? "protected_local_patch" :
@@ -277,6 +277,16 @@ public sealed partial class CacheManagementService
             deletedBytes,
             Math.Max(0, freeAfter - freeBefore),
             items);
+    }
+
+    internal static GameRecord QuarantinedGame(GameRecord game, string path)
+    {
+        var name = Path.GetFileName(path);
+        var revision = game.CacheRevision;
+        if (name.Length > 51 && name[32] == '-' && name.AsSpan(47, 4).SequenceEqual("-rev") &&
+            Guid.TryParseExact(name.AsSpan(0, 32), "N", out _) && long.TryParse(name.AsSpan(51), out var recorded))
+            revision = recorded;
+        return game with { CacheRoot = path, CacheRevision = revision };
     }
 
     private static bool ContainsPossibleSaveFile(string root)

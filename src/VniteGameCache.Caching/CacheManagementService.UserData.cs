@@ -9,7 +9,7 @@ public sealed partial class CacheManagementService
 
     private IReadOnlyList<string> DetectProtectedUserData(GameRecord game, LocalAudit report)
     {
-        if (report.SkippedLinks || report.SourceFingerprint == null) throw new IOException("local_baseline_or_link_unsafe");
+        if (report.SkippedLinks || report.SkippedIndexedFiles || report.SourceFingerprint == null) throw new IOException("local_baseline_or_link_unsafe");
         var paths = new List<string>();
         paths.AddRange(DetectUserData(game.CacheRoot, protectConfigFiles));
         foreach (var profile in new SaveProfileRepository(factory).ListByGame(game.GameId).Where(profile => profile.IsEnabled))

@@ -141,7 +141,7 @@ public sealed class LocalPatchVault(SqliteConnectionFactory factory)
         var target = Under(game.CacheRoot, relative);
         if (baseline.Files.TryGetValue(relative, out var original))
         {
-            if (!Exists(target) || !IsDigest(original.Full) || Compare(new FileInfo(target), original) != null)
+            if (!Exists(target) || Compare(new FileInfo(target), original) != null)
                 throw new IOException("patch_target_not_verified_original");
         }
         else if (Exists(target)) throw new IOException("patch_target_already_exists");

@@ -57,11 +57,7 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
         var plan = Plan(game, options);
         if (!plan.Preview.Ready) throw new IOException(string.Join(Environment.NewLine, plan.Preview.Issues));
 
-        if (plan.Baker != null)
-        {
-            SaveRadar.EnsureLocalUnlinked(destination);
-            SaveRadar.EnsureLocalUnlinked(stateRoot);
-        }
+        SaveRadar.EnsureLocalUnlinked(stateRoot);
         CheckOutsideGames(destination);
         CheckOutsideGames(stateRoot);
         var outputRoot = outbox ? Child(destination, "Outbox") : destination;

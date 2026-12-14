@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using VniteGameCache.Contracts;
 using VniteGameCache.Persistence;
 
@@ -228,12 +230,15 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         using var held = File.OpenRead(archivePath);
         var archive = SaveTimeline.Inspect(archivePath, record);
         PrepareTarget(profile, archivePath);
-        if (File.Exists(profile.ResolvedPath) && (archive.Files.Count != 1 ||
-            !archive.Files.ContainsKey(Path.GetFileName(profile.ResolvedPath))))
+        var empty = MissingOrEmptyDirectory(profile.ResolvedPath);
+        var single = IsSingleFile(profile, archivePath);
+        if (single && (archive.Files.Count != 1 || !archive.Files.ContainsKey(Path.GetFileName(profile.ResolvedPath))))
             throw new IOException("single_file_zip_mismatch");
-        var backup = VerifiedBackup(profile, SaveBackupType.BeforeRestore);
+        var backup = empty ? new SaveBackupResult("skipped_empty", string.Empty, 0, 0)
+            : VerifiedBackup(profile, SaveBackupType.BeforeRestore);
         ImportInto(profile, archivePath, merge: false, () =>
-            new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow));
+            new SaveProfileRepository(factory).UpdateRestoreUtc(profile.SaveProfileId, DateTimeOffset.UtcNow),
+            emptyTarget: empty, singleFile: single);
         return new("restored", backup, archivePath);
     }
 
@@ -423,7 +428,37 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         }
     }
 
-    private static long ImportInto(SaveProfileRecord profile, string inputPath, bool merge, Action? afterSwap = null)
+    private static bool MissingOrEmptyDirectory(string path)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException) { return true; }
+        if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Unsafe save link");
+        if (!attributes.HasFlag(FileAttributes.Directory)) return false;
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false };
+        foreach (var child in Directory.EnumerateFileSystemEntries(path, "*", options))
+        {
+            var flags = File.GetAttributes(child);
+            if (flags.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Unsafe save link");
+            if (!flags.HasFlag(FileAttributes.Directory)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsSingleFile(SaveProfileRecord profile, string inputPath)
+    {
+        var target = profile.ResolvedPath;
+        if (File.Exists(target)) return true;
+        if (Directory.Exists(target)) return false;
+        var kind = Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind");
+        if (File.Exists(kind)) return File.ReadAllText(kind) == "file";
+        if (!File.Exists(inputPath) || !inputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return false;
+        using var zip = ZipFile.OpenRead(inputPath);
+        return zip.Entries.Count == 1 && zip.Entries[0].FullName.Equals(Path.GetFileName(target), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static long ImportInto(SaveProfileRecord profile, string inputPath, bool merge, Action? afterSwap = null,
+        bool emptyTarget = false, bool? singleFile = null)
     {
         var targetPath = profile.ResolvedPath;
         var fullTarget = Path.GetFullPath(targetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -431,21 +466,10 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             ?? throw new CacheException(CacheResultStatus.InvalidCachePath, "invalid_target_path", $"Cannot resolve parent directory: {targetPath}");
         Directory.CreateDirectory(parent);
 
-        var kind = Path.Combine(profile.BackupRoot, SafeName(profile.SaveProfileId) + ".kind");
-        var single = File.Exists(fullTarget);
-        if (!single && !Directory.Exists(fullTarget))
-        {
-            if (File.Exists(kind)) single = File.ReadAllText(kind) == "file";
-            else if (File.Exists(inputPath) && inputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                using var zip = ZipFile.OpenRead(inputPath);
-                single = zip.Entries.Count == 1 && zip.Entries[0].FullName.Equals(Path.GetFileName(fullTarget), StringComparison.OrdinalIgnoreCase);
-            }
-        }
-        if (single)
+        if (singleFile ?? IsSingleFile(profile, inputPath))
         {
             WriteKind(profile, true);
-            return ImportSingleFileAtomic(fullTarget, inputPath, afterSwap);
+            return ImportSingleFileAtomic(fullTarget, inputPath, afterSwap, emptyTarget);
         }
 
         if (Directory.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
@@ -476,6 +500,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
 
             if (count == 0) throw new IOException("Empty save import");
             WriteKind(profile, false);
+            if (emptyTarget && !MissingOrEmptyDirectory(fullTarget)) throw new IOException("save_target_changed");
             var hadExisting = Directory.Exists(fullTarget);
             if (hadExisting)
             {
@@ -518,7 +543,7 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
         }
     }
 
-    private static long ImportSingleFileAtomic(string fullTarget, string inputPath, Action? afterSwap)
+    private static long ImportSingleFileAtomic(string fullTarget, string inputPath, Action? afterSwap, bool missing)
     {
         if (File.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0)
         {
@@ -539,7 +564,12 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
                 {
                     throw new CacheException(CacheResultStatus.InvalidCachePath, "single_file_zip_mismatch", $"Expected 1 file in ZIP for single-file save profile, found {fileEntries.Count}.");
                 }
-                fileEntries[0].ExtractToFile(stageFile, overwrite: true);
+                if (missing && afterSwap != null)
+                {
+                    RestoreMissingFile(fileEntries[0], stageFile, fullTarget, afterSwap);
+                    return 1;
+                }
+                fileEntries[0].ExtractToFile(stageFile, overwrite: false);
             }
             else if (File.Exists(inputPath))
             {
@@ -574,6 +604,37 @@ public sealed class SaveProfileService(SqliteConnectionFactory factory)
             }
         }
     }
+
+    // Keep the exact file object open across the rename. If registration fails, never
+    // delete by target name: another process could already have replaced that name.
+    private static void RestoreMissingFile(ZipArchiveEntry entry, string stageFile, string fullTarget, Action afterSwap)
+    {
+        const uint writeAndDelete = 0x40000000 | 0x00010000;
+        const uint createNew = 1;
+        using var handle = CreateFileW(stageFile, writeAndDelete, FileShare.Read | FileShare.Delete,
+            IntPtr.Zero, createNew, 0, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException("save_stage_create_failed", Marshal.GetLastWin32Error());
+        using var output = new FileStream(handle, FileAccess.Write);
+        using (var input = entry.Open()) input.CopyTo(output);
+        output.Flush(true);
+        File.Move(stageFile, fullTarget, overwrite: false);
+        try { afterSwap(); }
+        catch (Exception error)
+        {
+            const int fileDispositionInfo = 4;
+            int delete = 1;
+            if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref delete, sizeof(int)))
+                throw new IOException("save_registration_rollback_failed", error);
+            throw;
+        }
+    }
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
+        uint creation, uint attributes, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int type, ref int value, int size);
 
     private static long ExtractZipToStage(string zipPath, string stageRoot)
     {
