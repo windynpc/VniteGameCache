@@ -214,7 +214,7 @@ public static class ArchiveCachePreparer
                 if (!rebuild) throw new IOException("archive_cache_changed_during_extraction");
                 if (TranslationAssets.ReadArchiveFingerprint(game, source) != TranslationAssets.ReadArchiveFingerprint(stagedGame, source))
                     throw new IOException("archive_rebuild_version_conflict");
-                if (TranslationAssets.ArchiveUserData(game, source).Any(path => !TranslationAssets.IsTranslationMember(path)))
+                if (TranslationAssets.ArchiveUserData(game, source, stage).Any(path => !TranslationAssets.IsTranslationMember(path)))
                     throw new IOException("archive_rebuild_requires_user_data_review");
                 translations.Protect(game, [], archiveSource: true, archive: source,
                     sideRoot: Environment.GetEnvironmentVariable("VGC_TRANSLATION_SIDE_ROOT"),

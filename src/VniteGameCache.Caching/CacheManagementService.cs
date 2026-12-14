@@ -84,6 +84,7 @@ public sealed partial class CacheManagementService(
         }
 
 
+        SaveRadar.EnsureLocalUnlinked(game.CacheRoot);
         var detected = DetectUserData(game.CacheRoot, protectConfigFiles).ToList();
         if (new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null &&
             IsSubPathOf(game.WorkingDirectory, game.CacheRoot))
@@ -114,10 +115,14 @@ public sealed partial class CacheManagementService(
         }
         if (Directory.Exists(game.CacheRoot + ".vgc-archive-previous"))
             return new CacheClearResult("archive_replacement_requires_review", game.GameId, false, false, detected, null);
+        var report = new LocalCacheDiff(factory).Scan(game);
+        if (report.HasPatches && report.SourceFingerprint != null && !report.SkippedLinks)
+            new LocalPatchVault(factory).BackupLocked(game);
         var stats = DirectoryStats(game.CacheRoot);
         var quarantineRoot = Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine");
+        SaveRadar.EnsureLocalUnlinked(quarantineRoot);
         Directory.CreateDirectory(quarantineRoot);
-        var quarantinePath = Path.Combine(quarantineRoot, $"{game.GameId}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}");
+        var quarantinePath = LocalCacheDiff.Under(quarantineRoot, $"{Guid.NewGuid():N}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}");
         Directory.Move(game.CacheRoot, quarantinePath);
 
         var entry = new QuarantineEntryRecord
@@ -126,7 +131,7 @@ public sealed partial class CacheManagementService(
             GameId = game.GameId,
             OriginalCacheRoot = game.CacheRoot,
             QuarantinePath = quarantinePath,
-            Reason = request.Reason,
+            Reason = report.HasPatches ? "protected_local_patch" : request.Reason,
             SizeBytes = stats.TotalBytes,
             FileCount = stats.FileCount,
             ContainsPossibleSaveData = hasPossibleSaveData

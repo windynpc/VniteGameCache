@@ -230,6 +230,7 @@ internal sealed partial class MainForm
         AddMenuItem("解除接管", () => SetSelectedManagementIntent(ManagementIntent.Unmanaged));
         AddMenuItem("暂停接管", () => SetSelectedManagementIntent(ManagementIntent.Suspended));
         AddMenuItem("同步存档", ImportSaveForSelectedGame);
+        AddMenuItem("本地差异与补丁", OpenLocalPatches);
         AddMenuItem("存档雷达与时间线", () => OpenSaveRadar(GetSelectedRow()));
         AddMenuItem("查看最近启动", OpenLatestLaunchDetail);
         AddMenuItem("解除 VGC 接管并删记录（保留缓存）", () => RequestClearTakeoverProperties(readopt: false, deletePluginRecord: true, dryRun: false));

@@ -12,11 +12,8 @@ public sealed record ArchiveCacheMember(string RelativePath, long Size, DateTime
 public sealed partial class TranslationAssets
 {
     public const string ArchiveBaselineFile = ".vgc-archive-baseline.json";
-    private sealed record ArchiveBaselineDocument(string Identity, string Fingerprint, long Revision,
+    internal sealed record ArchiveBaselineDocument(string Identity, string Fingerprint, long Revision,
         ArchiveAssetBaseline[] Assets, ArchiveCacheMember[] Members);
-
-    private static readonly string[] MutableDirectories =
-        ["save", "savedata", "saves", "userdata", "config", "mods", "mod", "patch", "patches"];
 
     public static string ArchiveVersion(GameRecord game, ArchiveSourceRecord archive) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
@@ -47,8 +44,7 @@ public sealed partial class TranslationAssets
             if (!SafeRelative(relative) || !seen.Add(relative) ||
                 relative.StartsWith(".vgc-", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("archive_member_path_unsafe");
-            if (!IsTranslationMember(relative) && !relative.Split('/').SkipLast(1)
-                    .Any(part => MutableDirectories.Contains(part, StringComparer.OrdinalIgnoreCase))) continue;
+            // Capture once on the freshly extracted stage, before any local modifications.
             var path = SafePath(game.CacheRoot, relative) ?? throw new IOException("archive_member_link");
             assets.Add(new(fingerprint, game.SourceRevision, relative, Hash(path), member.Size, captured));
         }
@@ -61,7 +57,7 @@ public sealed partial class TranslationAssets
     public static string? ReadArchiveFingerprint(GameRecord game, ArchiveSourceRecord source) =>
         ReadDocument(game, source)?.Fingerprint;
 
-    public static IEnumerable<string> ArchiveUserData(GameRecord game, ArchiveSourceRecord source)
+    public static IEnumerable<string> ArchiveUserData(GameRecord game, ArchiveSourceRecord source, string? rebuildStage = null)
     {
         var baseline = ReadDocument(game, source) ?? throw new IOException("translation_source_baseline_unavailable");
         var assets = baseline.Assets.ToDictionary(asset => asset.RelativePath, StringComparer.OrdinalIgnoreCase);
@@ -80,7 +76,9 @@ public sealed partial class TranslationAssets
                 var file = new FileInfo(path);
                 if (!inventory.TryGetValue(relative, out var original) || file.Length != original.Size ||
                     (assets.TryGetValue(relative, out var asset) ? Hash(path) != asset.OriginalSHA256 :
-                        file.LastWriteTimeUtc != original.LastWriteUtc))
+                        file.LastWriteTimeUtc != original.LastWriteUtc ||
+                        rebuildStage != null && Hash(path) != Hash(SafePath(rebuildStage, relative) ??
+                            throw new IOException("archive_rebuild_stage_unsafe"))))
                     yield return path;
             }
         }
@@ -89,7 +87,7 @@ public sealed partial class TranslationAssets
     private static Dictionary<string, ArchiveAssetBaseline>? ReadBaseline(GameRecord game, ArchiveSourceRecord source) =>
         ReadDocument(game, source)?.Assets.ToDictionary(asset => asset.RelativePath, StringComparer.OrdinalIgnoreCase);
 
-    private static ArchiveBaselineDocument? ReadDocument(GameRecord game, ArchiveSourceRecord source)
+    internal static ArchiveBaselineDocument? ReadDocument(GameRecord game, ArchiveSourceRecord source)
     {
         var file = SafePath(game.CacheRoot, ArchiveBaselineFile);
         if (file is null || !File.Exists(file)) return null;

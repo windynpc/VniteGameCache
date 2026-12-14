@@ -11,6 +11,74 @@ public sealed class RadarUiCollection { }
 public sealed class SaveRadarAndImportTests
 {
     [Fact]
+    public void PatchDialogGroupsChangesAndOffersMatchingBackupOnlyAfterRemoval()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var root = Directory.CreateTempSubdirectory("vgc-patch-ui-");
+            var previous = Environment.GetEnvironmentVariable("VGC_DATA_ROOT");
+            try
+            {
+                Environment.SetEnvironmentVariable("VGC_DATA_ROOT", root.FullName);
+                var db = Path.Combine(root.FullName, "test.db");
+                var factory = new SqliteConnectionFactory(new DatabaseOptions(db));
+                new MigrationRunner(factory).Initialize();
+                var id = Guid.NewGuid().ToString();
+                var cache = Path.Combine(root.FullName, "cache");
+                var mods = Directory.CreateDirectory(Path.Combine(cache, "mods")).FullName;
+                var file = Path.Combine(mods, "extra.txt");
+                File.WriteAllText(file, "local");
+                new GameRepository(factory).Create(new GameRecord
+                {
+                    GameId = id, DisplayName = "Fixture", SourceRoot = Path.Combine(root.FullName, "source"),
+                    CacheRoot = cache, WorkingDirectory = cache, ExecutablePath = Path.Combine(cache, "test.exe"),
+                    CacheStatus = CacheStatus.Ready
+                });
+                new FileEntryRepository(factory).UpsertMany([new FileEntryRecord
+                    { GameId = id, RelativePath = "test.exe", SizeBytes = 3, ModifiedUtc = DateTimeOffset.UtcNow }]);
+                string summary = "";
+                using var dialog = MainForm.BuildPatchDialog(id, db, s => summary = s);
+                dialog.Opacity = 0;
+                dialog.ShowInTaskbar = false;
+                dialog.Show();
+                var bar = dialog.Controls.OfType<FlowLayoutPanel>().Single();
+                Button Button(string text) => bar.Controls.OfType<Button>().Single(b => b.Text == text);
+                void WaitForIdle()
+                {
+                    var start = System.Diagnostics.Stopwatch.StartNew();
+                    do { Application.DoEvents(); Thread.Sleep(5); }
+                    while (!bar.Enabled && start.Elapsed < TimeSpan.FromSeconds(10));
+                    Assert.True(bar.Enabled);
+                }
+                WaitForIdle();
+                Assert.Contains("补丁 / Mod", summary);
+                Assert.Contains("5 B", summary);
+                Button("备份补丁到保险箱").PerformClick();
+                WaitForIdle();
+                Assert.Contains("已备份", dialog.Controls.OfType<Label>().Single().Text);
+                Assert.False(Button("还原匹配补丁").Enabled);
+                File.Delete(file);
+                Button("重新扫描").PerformClick();
+                WaitForIdle();
+                Assert.True(Button("还原匹配补丁").Enabled);
+                dialog.Close();
+            }
+            catch (Exception error) { failure = error; }
+            finally
+            {
+                Environment.SetEnvironmentVariable("VGC_DATA_ROOT", previous);
+                SqliteConnection.ClearAllPools();
+                root.Delete(true);
+            }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(35)));
+        Assert.Null(failure);
+    }
+
+    [Fact]
     public void RadarDialogLoadsOptionsScansAndSnapshots()
     {
         Exception? failure = null;

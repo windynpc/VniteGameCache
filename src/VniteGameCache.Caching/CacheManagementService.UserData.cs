@@ -5,41 +5,26 @@ namespace VniteGameCache.Caching;
 public sealed partial class CacheManagementService
 {
     private IReadOnlyList<string> DetectProtectedUserData(GameRecord game)
+        => DetectProtectedUserData(game, new LocalCacheDiff(factory).Scan(game));
+
+    private IReadOnlyList<string> DetectProtectedUserData(GameRecord game, LocalAudit report)
     {
+        if (report.SkippedLinks || report.SourceFingerprint == null) throw new IOException("local_baseline_or_link_unsafe");
         var paths = new List<string>();
         paths.AddRange(DetectUserData(game.CacheRoot, protectConfigFiles));
         foreach (var profile in new SaveProfileRepository(factory).ListByGame(game.GameId).Where(profile => profile.IsEnabled))
         {
-            if ((Directory.Exists(profile.ResolvedPath) || File.Exists(profile.ResolvedPath)) &&
-                IsSubPathOf(profile.ResolvedPath, game.CacheRoot))
+            if (IsSubPathOf(profile.ResolvedPath, game.CacheRoot) &&
+                (Directory.Exists(profile.ResolvedPath) || File.Exists(profile.ResolvedPath)))
             {
                 paths.Add(profile.ResolvedPath);
             }
         }
 
         var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
-        paths.AddRange(archive is null ? DetectManifestExternalPaths(game) : TranslationAssets.ArchiveUserData(game, archive));
+        if (archive != null) paths.AddRange(TranslationAssets.ArchiveUserData(game, archive));
+        paths.AddRange(report.Items.Select(item => LocalCacheDiff.Under(game.CacheRoot, item.RelativePath)));
         return CollapseNestedPaths(paths);
-    }
-
-    private IReadOnlyList<string> DetectManifestExternalPaths(GameRecord game)
-    {
-        if (!Directory.Exists(game.CacheRoot)) return [];
-        var manifestPaths = new HashSet<string>(
-            new FileEntryRepository(factory).ListByGame(game.GameId)
-                .Select(entry => NormalizeRelativePath(entry.RelativePath)),
-            StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>();
-        foreach (var file in EnumerateFilesWithoutReparsePoints(game.CacheRoot))
-        {
-            var relative = NormalizeRelativePath(Path.GetRelativePath(game.CacheRoot, file));
-            if (!manifestPaths.Contains(relative))
-            {
-                result.Add(file);
-            }
-        }
-
-        return result;
     }
 
     private static (long FileCount, long TotalBytes) CopyProtectedUserData(string cacheRoot, string protectedRoot,
@@ -54,7 +39,8 @@ public sealed partial class CacheManagementService
                 throw new CacheException(CacheResultStatus.InvalidCachePath, "protected_path_outside_cache", $"Protected path is outside cache root: {sourcePath}");
             }
 
-            var destinationPath = Path.Combine(protectedRoot, relativePath);
+            SaveRadar.EnsureLocalUnlinked(sourcePath);
+            var destinationPath = LocalCacheDiff.Under(protectedRoot, relativePath);
             if (Directory.Exists(sourcePath))
             {
                 if (IsReparsePoint(sourcePath))
@@ -66,7 +52,7 @@ public sealed partial class CacheManagementService
             else if (File.Exists(sourcePath))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-                File.Copy(sourcePath, destinationPath, overwrite: true);
+                CopyVerified(sourcePath, destinationPath);
             }
         }
 
@@ -85,7 +71,7 @@ public sealed partial class CacheManagementService
         {
             var destination = Path.Combine(destinationRoot, Path.GetRelativePath(sourceRoot, file));
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite: true);
+            CopyVerified(file, destination);
         }
     }
 
@@ -132,5 +118,13 @@ public sealed partial class CacheManagementService
         return fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string NormalizeRelativePath(string path) => path.Replace('\\', '/').TrimStart('/');
+    private static void CopyVerified(string source, string destination)
+    {
+        SaveRadar.EnsureLocalUnlinked(source);
+        SaveRadar.EnsureLocalUnlinked(destination);
+        using var held = File.OpenRead(source);
+        File.Copy(source, destination, overwrite: false);
+        if (TranslationAssets.Hash(source) != TranslationAssets.Hash(destination))
+            throw new IOException("protected_copy_mismatch");
+    }
 }

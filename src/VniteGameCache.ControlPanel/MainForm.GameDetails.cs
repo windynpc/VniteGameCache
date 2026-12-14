@@ -81,6 +81,7 @@ internal sealed partial class MainForm
             DescribeLaunchHistory(row.GameId) +
             DescribeEngineFingerprint(row.GameId) +
             DescribeSaveRadar(row.VniteId, row.GameId) +
+            "本地差异与补丁：" + _localAuditSummaries.GetValueOrDefault(row.GameId, "右键打开并扫描 SSD 缓存") + "\r\n" +
             $"运行锁：{DescribeRuntimeLock(row.GameId)}\r\n" +
             "说明：运行锁和最近日志只是线索，不能单独证明游戏进程已退出。\r\n" +
             $"问题：{(string.IsNullOrWhiteSpace(row.Issue) ? "无" : row.Issue)}\r\n" +

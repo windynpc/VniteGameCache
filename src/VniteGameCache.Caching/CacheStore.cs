@@ -10,6 +10,31 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
     public GameRecord? GetGame(string gameId) => new GameRepository(factory).GetById(gameId);
     public IReadOnlyList<FileEntryRecord> GetFiles(string gameId) => new FileEntryRepository(factory).ListByGame(gameId);
 
+    internal string? ProtectLocalPatches(GameRecord game)
+    {
+        var report = new LocalCacheDiff(factory).Scan(game);
+        if (report.HasPatches || report.SkippedLinks || report.SourceFingerprint == null)
+            throw new CacheException(CacheResultStatus.VerificationFailed, "local_patch_review",
+                "检测到本地补丁或不安全基线，请先检查「本地差异与补丁」，再选择隔离重建。");
+        var unknown = report.Items
+            .Where(i => i.Change == "Unknown" || i.Change == "Modified" && i.Kind is "Save" or "Translation")
+            .Select(i => i.RelativePath).ToArray();
+        if (unknown.Length == 0) return null;
+        new LocalPatchVault(factory).PreserveUnverified(game, report.SourceFingerprint, unknown);
+        return "无法核验的旧文件已在本地补丁保险箱中单独备份。";
+    }
+
+    internal string? PatchNotice(string gameId, string? translation, string? preserved)
+    {
+        try
+        {
+            if (new LocalPatchVault(factory).Restorable(gameId) != null)
+                preserved = "发现版本相符的本地补丁，请在「本地差异与补丁」中确认还原。";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return preserved == null ? translation : string.Join(" ", translation, preserved).Trim();
+    }
+
     public void ProtectTranslations(GameRecord game, IReadOnlyList<FileEntryRecord>? index = null)
     {
         var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
@@ -102,7 +127,10 @@ public sealed class CacheStore(SqliteConnectionFactory factory, TranslationAsset
 
         var repository = new QuarantineRepository(factory);
         var entry = repository.GetLatestRestorable(game.GameId, plan.CacheRoot);
-        if (entry is null || !Directory.Exists(entry.QuarantinePath))
+        if (entry == null || entry.Reason is "protected_local_patch" or "auto_lru_user_data") return false;
+        SaveRadar.EnsureLocalUnlinked(entry.QuarantinePath);
+        if (!Directory.Exists(entry.QuarantinePath) ||
+            new LocalCacheDiff(factory).Scan(game with { CacheRoot = entry.QuarantinePath }).HasPatches)
         {
             return false;
         }

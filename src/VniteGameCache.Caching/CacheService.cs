@@ -61,7 +61,7 @@ public sealed class CacheService(
                     var translationNotice = store.RestoreTranslations(game, files);
                     store.MarkCacheReady(game.GameId, game.SourceRevision, taskId, DirectorySize(plan.CacheRoot));
                     return new CacheResult(CacheResultStatus.Success, game.GameId, false, null, null, plan, null, launchExecutable, launchWorkingDirectory)
-                    { TranslationNotice = translationNotice };
+                    { TranslationNotice = store.PatchNotice(game.GameId, translationNotice, null) };
                 }
                 catch (CacheException error) when (error.Status == CacheResultStatus.VerificationFailed)
                 {
@@ -69,6 +69,7 @@ public sealed class CacheService(
                 }
             }
 
+            var preserved = !emptyBeforePreparation || restoredFromQuarantine ? store.ProtectLocalPatches(game) : null;
             CachePathSafety.EnsureSpace(plan.CacheRoot, plan.EstimatedTotalBytes, minimumFreeSpaceBytes);
             Directory.CreateDirectory(plan.CacheRoot);
 
@@ -138,7 +139,7 @@ public sealed class CacheService(
                         UpdatedUtc = DateTimeOffset.UtcNow
                     });
                     return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory)
-                    { TranslationNotice = translationNotice };
+                    { TranslationNotice = store.PatchNotice(game.GameId, translationNotice, preserved) };
                 }
                 catch (CacheException)
                 {
@@ -185,7 +186,7 @@ public sealed class CacheService(
                 IsEstimate: false,
                 UpdatedUtc: DateTimeOffset.UtcNow));
             return new CacheResult(CacheResultStatus.Success, game.GameId, true, null, null, plan, robocopy.ExitCode, launchExecutable, launchWorkingDirectory)
-            { TranslationNotice = completedTranslationNotice };
+            { TranslationNotice = store.PatchNotice(game.GameId, completedTranslationNotice, preserved) };
         }
         catch (OperationCanceledException)
         {
@@ -200,7 +201,7 @@ public sealed class CacheService(
         {
             if (game is not null)
             {
-                if (error.Status == CacheResultStatus.VerificationFailed) store.MarkCacheFailed(game.GameId);
+                if (error.Status == CacheResultStatus.VerificationFailed && error.Code != "local_patch_review") store.MarkCacheFailed(game.GameId);
                 store.MarkTask(taskId, TaskState.Failed, error.Code, error.Message);
             }
             return Failure(error.Status, game?.GameId ?? request.GameId, error.Code, error.Message, plan, false, null);

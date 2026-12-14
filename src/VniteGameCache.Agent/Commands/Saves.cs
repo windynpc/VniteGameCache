@@ -21,20 +21,8 @@ public static partial class AgentProgram
                 await WriteJsonAsync(Array.Empty<object>());
                 return 0;
             }
-            // SQLite may create -wal/-shm even in mode=ro. Only use immutable
-            // while a Windows file handle excludes writers and there is no journal.
-            using var guard = !restore && !File.Exists(database + "-wal") ? File.OpenRead(database) : null;
-            if (!restore && (File.Exists(database + "-journal") ||
-                (guard == null ? !File.Exists(database + "-shm") : File.Exists(database + "-wal"))))
-                throw new IOException("数据库日志状态正在变化，请稍后重试");
-            using var wal = !restore && guard == null
-                ? File.Open(database + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
-            using var shm = wal != null
-                ? File.Open(database + "-shm", FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
-            var factory = OpenReadOnlyFactory(guard == null ? database :
-                new Uri(Path.GetFullPath(database)).AbsoluteUri + "?immutable=1");
-            if (scan) await WriteJsonAsync(SaveRadar.ScanExisting(factory, id));
-            else if (!restore) await WriteJsonAsync(new SaveTimeline(factory).List(id));
+            if (scan) await WriteJsonAsync(ReadLocal(database, f => SaveRadar.ScanExisting(f, id)));
+            else if (!restore) await WriteJsonAsync(ReadLocal(database, f => new SaveTimeline(f).List(id)));
             else
             {
                 var service = new SaveProfileService(new SqliteConnectionFactory(new DatabaseOptions(database)));

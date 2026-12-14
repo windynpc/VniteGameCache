@@ -83,10 +83,17 @@ public sealed partial class CacheManagementService
                 new CacheStore(factory, translationAssets).ProtectTranslations(game);
                 var cacheStats = DirectoryStats(game.CacheRoot);
                 var translationPaths = TranslationAssets.ManagedPaths(game, new ArchiveSourceRepository(factory).GetByGameId(game.GameId) is not null);
-                var protectedPaths = DetectProtectedUserData(game).Where(path => !translationPaths.Contains(path)).ToArray();
+                var report = new LocalCacheDiff(factory).Scan(game);
+                var protectedPaths = DetectProtectedUserData(game, report).Where(path => !translationPaths.Contains(path)).ToArray();
+                var patchFiles = report.Items.Where(i => i.Kind == "LocalPatchOrMod")
+                    .Select(i => i.RelativePath).ToHashSet(LocalCacheDiff.Names);
+                var patchOnly = patchFiles.Count > 0 && protectedPaths.All(path =>
+                    patchFiles.Contains(Path.GetRelativePath(game.CacheRoot, path).Replace('\\', '/')));
+                if (report.HasPatches) new LocalPatchVault(factory).BackupLocked(game);
                 var protectedRoot = protectedPaths.Length == 0
                     ? null
-                    : Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine", $"{game.GameId}-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}-userdata");
+                    : Path.Combine(Path.GetDirectoryName(game.CacheRoot) ?? game.CacheRoot, "Quarantine", $"{Guid.NewGuid():N}-userdata");
+                if (protectedRoot != null) SaveRadar.EnsureLocalUnlinked(protectedRoot);
                 var protectedStats = protectedRoot is null
                     ? (FileCount: 0L, TotalBytes: 0L)
                     : CopyProtectedUserData(game.CacheRoot, protectedRoot, protectedPaths, translationPaths);
@@ -101,10 +108,10 @@ public sealed partial class CacheManagementService
                         GameId = game.GameId,
                         OriginalCacheRoot = game.CacheRoot,
                         QuarantinePath = protectedRoot,
-                        Reason = "auto_lru_user_data",
+                        Reason = report.HasPatches ? "protected_local_patch" : "auto_lru_user_data",
                         SizeBytes = protectedStats.TotalBytes,
                         FileCount = protectedStats.FileCount,
-                        ContainsPossibleSaveData = true
+                        ContainsPossibleSaveData = !patchOnly
                     });
                 }
 
@@ -115,8 +122,8 @@ public sealed partial class CacheManagementService
                     cacheSizeBytes: 0,
                     lastCacheRefreshUtc: null,
                     lastPlayedUtc: null,
-                    containsPossibleSaveData: protectedStats.TotalBytes > 0,
-                    pendingManualSaveBackup: protectedStats.TotalBytes > 0,
+                    containsPossibleSaveData: !patchOnly && protectedStats.TotalBytes > 0,
+                    pendingManualSaveBackup: !patchOnly && protectedStats.TotalBytes > 0,
                     updatedUtc: DateTimeOffset.UtcNow);
 
                 var deletedBytes = Math.Max(0, cacheStats.TotalBytes - protectedStats.TotalBytes);
@@ -181,6 +188,11 @@ public sealed partial class CacheManagementService
 
         foreach (var entry in entries)
         {
+            if (entry.Reason == "protected_local_patch")
+            {
+                items.Add(new(entry.QuarantineId, entry.GameId, entry.QuarantinePath, "protected_local_patch", 0, null));
+                continue;
+            }
             if (entry.ContainsPossibleSaveData ||
                 string.Equals(entry.Reason, "auto_lru_user_data", StringComparison.OrdinalIgnoreCase))
             {
@@ -209,6 +221,7 @@ public sealed partial class CacheManagementService
 
             try
             {
+                SaveRadar.EnsureLocalUnlinked(entry.QuarantinePath);
                 if (Directory.Exists(entry.QuarantinePath))
                 {
                     if (DetectUserData(entry.QuarantinePath, includeConfigData: false).Count > 0 ||
@@ -225,16 +238,14 @@ public sealed partial class CacheManagementService
                     }
 
                     var game = gameRepository.GetById(entry.GameId);
-                    if (TranslationAssets.ContainsLocalOnlyTranslations(entry.QuarantinePath, game,
-                        new ArchiveSourceRepository(factory).GetByGameId(entry.GameId)))
+                    var report = game == null ? null : new LocalCacheDiff(factory).Scan(game with { CacheRoot = entry.QuarantinePath });
+                    var status = report?.Items.Any(i => i.Kind == "Translation") == true ? "protected_local_translation" :
+                        report?.Items.Any(i => i.Kind == "Save") == true ? "protected_save_data" :
+                        report == null || report.HasUnverified || report.HasPatches ? "protected_local_patch" :
+                        report.Items.Count != 0 ? "protected_save_data" : null;
+                    if (status != null)
                     {
-                        items.Add(new QuarantineCleanupItemResult(
-                            entry.QuarantineId,
-                            entry.GameId,
-                            entry.QuarantinePath,
-                            "protected_local_translation",
-                            0,
-                            "Detected local-only translation assets in quarantine directory; preserved permanently."));
+                        items.Add(new(entry.QuarantineId, entry.GameId, entry.QuarantinePath, status, 0, null));
                         continue;
                     }
                 }
@@ -256,7 +267,7 @@ public sealed partial class CacheManagementService
         }
 
         var freeAfter = availableFreeSpaceProvider(FindPrimaryCacheRoot() ?? AppContext.BaseDirectory);
-        var failedCount = items.Count(item => item.Status is not ("deleted" or "protected_save_data" or "protected_local_translation"));
+        var failedCount = items.Count(item => item.Status is not ("deleted" or "protected_save_data" or "protected_local_translation" or "protected_local_patch"));
         return new QuarantineCleanupResult(
             failedCount == 0 ? "cleaned" : "partial",
             retentionDays,

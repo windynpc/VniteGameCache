@@ -17,6 +17,23 @@ public static partial class AgentProgram
     private static SqliteConnectionFactory OpenReadOnlyFactory(IReadOnlyList<string> args) =>
         OpenReadOnlyFactory(ResolveDatabasePath(args));
 
+    private static T ReadLocal<T>(string database, Func<SqliteConnectionFactory, T> read)
+    {
+        // SQLite may create -wal/-shm even in mode=ro. Only use immutable
+        // while a Windows file handle excludes writers and there is no journal.
+        using var guard = !File.Exists(database + "-wal") ? File.OpenRead(database) : null;
+        if (File.Exists(database + "-journal") ||
+            (guard == null ? !File.Exists(database + "-shm") : File.Exists(database + "-wal")))
+            throw new IOException("数据库日志状态正在变化，请稍后重试");
+        using var wal = guard == null
+            ? File.Open(database + "-wal", FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
+        using var shm = wal != null
+            ? File.Open(database + "-shm", FileMode.Open, FileAccess.Read, FileShare.ReadWrite) : null;
+        var factory = OpenReadOnlyFactory(guard == null ? database :
+            new Uri(Path.GetFullPath(database)).AbsoluteUri + "?immutable=1");
+        return read(factory);
+    }
+
     private static SqliteConnectionFactory OpenFactory(IReadOnlyList<string> args)
     {
         var databasePath = ResolveDatabasePath(args);

@@ -41,6 +41,46 @@ public sealed class SaveRadarWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task PatchCommandsReadOnlyThenBackupAndExplicitRestore()
+    {
+        var data = Path.Combine(_root, "isolated");
+        var db = Path.Combine(_root, "test.db");
+        var id = Guid.NewGuid().ToString();
+        await Command(data, db, 10, "cache-diff", "--game-id", id);
+        Assert.False(Directory.Exists(data));
+        Assert.False(File.Exists(db));
+        var cache = Path.Combine(_root, "cache");
+        var mods = Directory.CreateDirectory(Path.Combine(cache, "mods")).FullName;
+        var path = Path.Combine(mods, "extra.txt");
+        File.WriteAllText(path, "local");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(db));
+        new MigrationRunner(factory).Initialize();
+        new GameRepository(factory).Create(new GameRecord
+        {
+            GameId = id, DisplayName = "Fixture", SourceRoot = Path.Combine(_root, "absent"),
+            CacheRoot = cache, WorkingDirectory = cache, ExecutablePath = Path.Combine(cache, "Game.exe"), CacheStatus = CacheStatus.Ready
+        });
+        new FileEntryRepository(factory).UpsertMany([new FileEntryRecord
+        {
+            GameId = id, RelativePath = "Game.exe", ModifiedUtc = DateTimeOffset.UtcNow, SizeBytes = 3
+        }]);
+        SqliteConnection.ClearAllPools();
+        var original = File.ReadAllBytes(db);
+        var paths = Directory.GetFiles(_root, "*", SearchOption.AllDirectories).Order().ToArray();
+        Assert.Contains("LocalPatchOrMod", await Command(data, db, 0, "cache-diff", "--game-id", id));
+        Assert.Equal(paths, Directory.GetFiles(_root, "*", SearchOption.AllDirectories).Order().ToArray());
+        Assert.Equal(original, File.ReadAllBytes(db));
+        Assert.False(Directory.Exists(data));
+        Assert.Contains("bundle-", await Command(data, db, 0, "patch-backup", "--game-id", id));
+        File.Delete(path);
+        await Command(data, db, 10, "patch-restore", "--game-id", id);
+        Assert.False(File.Exists(path));
+        Assert.Contains("before-", await Command(data, db, 0, "patch-restore", "--game-id", id, "--confirm"));
+        Assert.Equal("local", File.ReadAllText(path));
+        Assert.Equal(original, File.ReadAllBytes(db));
+    }
+
+    [Fact]
     public async Task ReadOnlyCommandsNeverInitializeMissingStore()
     {
         var root = Path.Combine(_root, "absent");

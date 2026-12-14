@@ -8,6 +8,64 @@ namespace VniteGameCache.Caching.Tests;
 public sealed class CachingTests
 {
     [Fact]
+    public void LocalPatchLruRetainsOverwriteAndBlocksExpiry()
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        fixture.CopyIndexedOriginals();
+        File.WriteAllText(Path.Combine(fixture.CacheRoot, "data.bin"), "changed!");
+        fixture.Games.Update(fixture.Games.GetById("game-1")! with { CacheStatus = CacheStatus.Ready, CacheSizeBytes = 16 });
+        var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(1, 0), 1);
+        Assert.Single(result.Deleted);
+        var repository = new QuarantineRepository(fixture.Factory);
+        var entry = Assert.Single(repository.ListByGame("game-1"));
+        Assert.Equal("protected_local_patch", entry.Reason);
+        Assert.False(entry.ContainsPossibleSaveData);
+        Assert.False(fixture.Games.GetById("game-1")!.PendingManualSaveBackup);
+        Assert.Equal("changed!", File.ReadAllText(Path.Combine(entry.QuarantinePath, "data.bin")));
+        repository.Create(entry with { QuarantineId = "expired", CreatedUtc = DateTimeOffset.UtcNow.AddDays(-80) });
+        var cleanup = fixture.Management.CleanupExpiredQuarantine(30);
+        Assert.Equal("protected_local_patch", Assert.Single(cleanup.Items).Status);
+        Assert.Equal(0, cleanup.FailedCount);
+        Assert.True(Directory.Exists(entry.QuarantinePath));
+    }
+
+    [Fact]
+    public void LocalPatchLegacyUnverifiedQuarantineNeverExpires()
+    {
+        using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
+        fixture.CreateSource("Game.exe");
+        fixture.CreateGameAndIndex();
+        var dir = Directory.CreateDirectory(Path.Combine(fixture.Root, "Quarantine", "legacy")).FullName;
+        File.WriteAllText(Path.Combine(dir, "Game.exe"), "changed!");
+        new QuarantineRepository(fixture.Factory).Create(new QuarantineEntryRecord
+        {
+            QuarantineId = "old", GameId = "game-1", OriginalCacheRoot = fixture.CacheRoot,
+            QuarantinePath = dir, Reason = "manual_clear", CreatedUtc = DateTimeOffset.UtcNow.AddDays(-90)
+        });
+        var cleanup = fixture.Management.CleanupExpiredQuarantine(30);
+        Assert.Equal("protected_local_patch", Assert.Single(cleanup.Items).Status);
+        Assert.True(Directory.Exists(dir));
+    }
+
+    [Fact]
+    public async Task LocalPatchRefreshRefusesOverwriteAndCleanRebuildOnlyOffersMatchingVault()
+    {
+        using var fixture = TestFixture.Create();
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        fixture.CopyIndexedOriginals();
+        var slot = Path.Combine(fixture.CacheRoot, "data.bin");
+        File.WriteAllText(slot, "changed!");
+        Assert.Equal("local_patch_review", (await fixture.Management.QuickRefreshAsync("game-1")).ErrorCode);
+        Assert.Equal("changed!", File.ReadAllText(slot));
+        var rebuild = await fixture.Management.CleanRebuildAsync("game-1");
+        Assert.Contains("版本相符", rebuild.TranslationNotice);
+        Assert.Equal("data.bin", File.ReadAllText(slot));
+    }
+
+    [Fact]
     public async Task First_cache_copy_updates_cache_revision_and_ready_status()
     {
         using var fixture = TestFixture.Create();
@@ -542,9 +600,7 @@ public sealed class CachingTests
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 10_000);
         fixture.CreateSource("Game.exe", "data.bin");
         fixture.CreateGameAndIndex();
-        Directory.CreateDirectory(fixture.CacheRoot);
-        File.WriteAllText(Path.Combine(fixture.CacheRoot, "Game.exe"), "exe");
-        File.WriteAllText(Path.Combine(fixture.CacheRoot, "data.bin"), "data");
+        fixture.CopyIndexedOriginals();
         fixture.Games.Update(fixture.Games.GetById("game-1")! with
         {
             CacheStatus = CacheStatus.Ready,
@@ -629,8 +685,7 @@ public sealed class CachingTests
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
         fixture.CreateSource("Game.exe");
         fixture.CreateGameAndIndex();
-        Directory.CreateDirectory(fixture.CacheRoot);
-        File.WriteAllText(Path.Combine(fixture.CacheRoot, "Game.exe"), "exe");
+        fixture.CopyIndexedOriginals();
         Directory.CreateDirectory(Path.Combine(fixture.CacheRoot, "save"));
         File.WriteAllText(Path.Combine(fixture.CacheRoot, "save", "slot1.sav"), "save");
         File.WriteAllText(Path.Combine(fixture.CacheRoot, "user-note.txt"), "note");
@@ -657,8 +712,7 @@ public sealed class CachingTests
         using var fixture = TestFixture.Create(availableFreeSpaceProvider: _ => 0);
         fixture.CreateSource("Game.exe");
         fixture.CreateGameAndIndex();
-        Directory.CreateDirectory(fixture.CacheRoot);
-        File.WriteAllText(Path.Combine(fixture.CacheRoot, "Game.exe"), "exe");
+        fixture.CopyIndexedOriginals();
         var externalRoot = Path.Combine(fixture.Root, "external-user-data");
         Directory.CreateDirectory(externalRoot);
         var externalFile = Path.Combine(externalRoot, "outside.sav");
@@ -681,7 +735,8 @@ public sealed class CachingTests
 
         var result = fixture.Management.ApplyLruCleanup(new CacheCleanupOptions(MaxTotalCacheBytes: 1, MinimumFreeSpaceBytes: 0), maxItems: 1);
 
-        Assert.Single(result.Deleted);
+        Assert.Empty(result.Deleted);
+        Assert.True(Directory.Exists(fixture.CacheRoot));
         Assert.Equal(0, result.ProtectedUserDataBytes);
         Assert.Empty(new QuarantineRepository(fixture.Factory).ListByGame("game-1"));
         Assert.True(File.Exists(externalFile));
@@ -753,9 +808,9 @@ public sealed class CachingTests
         var quarantineRoot = Path.Combine(fixture.Root, "Quarantine");
         var quarantinePath = Path.Combine(quarantineRoot, "old");
         Directory.CreateDirectory(quarantinePath);
-        File.WriteAllText(Path.Combine(quarantinePath, "data.bin"), "body");
-        fixture.CreateSource("Game.exe");
-        fixture.CreateGameOnly();
+        fixture.CreateSource("Game.exe", "data.bin");
+        fixture.CreateGameAndIndex();
+        fixture.CopyIndexedOriginals(quarantinePath);
         var repository = new QuarantineRepository(fixture.Factory);
         repository.Create(new QuarantineEntryRecord
         {
@@ -1342,6 +1397,19 @@ public sealed class CachingTests
                 var path = Path.Combine(SourceRoot, file);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 File.WriteAllText(path, file);
+            }
+        }
+
+        public void CopyIndexedOriginals(string? destination = null)
+        {
+            var entries = new FileEntryRepository(Factory);
+            foreach (var row in entries.ListByGame("game-1"))
+            {
+                var original = Path.Combine(SourceRoot, row.RelativePath);
+                var target = Path.Combine(destination ?? CacheRoot, row.RelativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(original, target);
+                entries.UpsertMany([row with { FullHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(original))) }]);
             }
         }
 
