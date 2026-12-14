@@ -41,6 +41,47 @@ public sealed class SaveRadarWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task ZScripterBakeCliPreviewsExportsAndRejectsTraversal()
+    {
+        var data = Path.Combine(_root, "isolated");
+        var db = Path.Combine(_root, "fixture.db");
+        var id = Guid.NewGuid().ToString();
+        var cache = Path.Combine(_root, "cache");
+        Directory.CreateDirectory(Path.Combine(cache, "js"));
+        Directory.CreateDirectory(Path.Combine(cache, "data"));
+        foreach (var script in new[] { "core", "managers", "objects", "scenes", "sprites", "windows" })
+            File.WriteAllText(Path.Combine(cache, "js", $"rmmz_{script}.js"), "body");
+        File.WriteAllText(Path.Combine(cache, "index.html"), "body");
+        File.WriteAllText(Path.Combine(cache, "js/main.js"), "main");
+        File.WriteAllText(Path.Combine(cache, "data/MapInfos.json"), "[null]");
+        var system = Path.Combine(cache, "data/System.json");
+        File.WriteAllText(system, """{"gameTitle":"before"}""");
+        File.WriteAllText(Path.Combine(cache, "A翻译.json"), """{"before":"after"}""");
+        var factory = new SqliteConnectionFactory(new DatabaseOptions(db));
+        new MigrationRunner(factory).Initialize();
+        new GameRepository(factory).Create(new GameRecord
+        {
+            GameId = id, DisplayName = "Fixture", SourceRoot = Path.Combine(_root, "absent"),
+            CacheRoot = cache, WorkingDirectory = cache, ExecutablePath = Path.Combine(cache, "Game.exe")
+        });
+        SqliteConnection.ClearAllPools();
+        var output = Path.Combine(_root, "export");
+        await Command(data, db, 20, "zscripter-preview", "--game-id", id, "--bake-mtool", "../A翻译.json");
+        foreach (var verb in new[] { "zscripter-preview", "zscripter-export-preview", "zscripter-export" })
+        {
+            var json = await Command(data, db, 0, verb, "--game-id", id, "--bake-mtool", "A翻译.json", "--output-directory", output);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            Assert.Equal(1, doc.RootElement.GetProperty("replacements").GetInt32());
+            Assert.Equal(1, doc.RootElement.GetProperty("affected_files").GetInt32());
+            if (verb != "zscripter-export") Assert.False(Directory.Exists(output));
+        }
+        using var zip = System.IO.Compression.ZipFile.OpenRead(Assert.Single(Directory.GetFiles(output)));
+        using var input = new StreamReader(zip.GetEntry("data/System.json")!.Open());
+        Assert.Contains("after", input.ReadToEnd());
+        Assert.Contains("before", File.ReadAllText(system));
+    }
+
+    [Fact]
     public async Task PatchCommandsReadOnlyThenBackupAndExplicitRestore()
     {
         var data = Path.Combine(_root, "isolated");

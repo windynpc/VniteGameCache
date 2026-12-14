@@ -10,13 +10,16 @@ public static partial class AgentProgram
         try
         {
             var gameId = RequireOption(args, "--game-id");
-            var factory = OpenReadOnlyFactory(ReadOption(args, "--db-path") ?? VgcSettingsStore.ResolveDatabasePath());
+            var database = ResolveDatabasePath(args);
+            LocalCacheDiff.EnsureLocalDatabase(database);
+            var factory = OpenReadOnlyFactory(database);
             var service = new ZScripterHandoff(factory, ZScripterHandoff.DefaultRoot);
             var options = new ZScripterExportOptions(!args.Contains("--saves-only"), ReadOption(args, "--confirmed-save-directory"),
-                args.Contains("--confirmed-translation"), args.Contains("--deflate"));
-            if (args[0] == "zscripter-export-preview")
+                args.Contains("--confirmed-translation"), args.Contains("--deflate"),
+                args.Contains("--bake-mtool", StringComparer.OrdinalIgnoreCase) ? RequireOption(args, "--bake-mtool") : null);
+            if (args[0] is "zscripter-preview" or "zscripter-export-preview")
             {
-                var preview = service.PreviewExport(gameId, options);
+                var preview = ReadLocal(database, f => new ZScripterHandoff(f, ZScripterHandoff.DefaultRoot).PreviewExport(gameId, options));
                 await WriteJsonAsync(preview);
                 return preview.Ready ? 0 : 20;
             }

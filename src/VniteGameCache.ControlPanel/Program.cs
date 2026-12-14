@@ -72,6 +72,7 @@ internal sealed partial class MainForm : Form
     public MainForm(string[] args)
     {
         _startupArgs = args;
+        _handoffFolder = PlayerShellState.ReadHandoffFolder(_uiPreferencesPath);
         Text = "VGC 控制台";
         Width = 1280;
         Height = 760;

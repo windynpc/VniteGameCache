@@ -71,6 +71,26 @@ internal sealed class PlayerShellState
         }
     }
 
+    public static string? ReadHandoffFolder(string path)
+    {
+        try
+        {
+            var folder = ReadObject(path)["zscripter_handoff_folder"]?.GetValue<string>();
+            return !string.IsNullOrWhiteSpace(folder) && Path.IsPathFullyQualified(folder) ? Path.GetFullPath(folder) : null;
+        }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    public static void SaveHandoffFolder(string path, string folder)
+    {
+        JsonObject preferences;
+        try { preferences = ReadObject(path); }
+        catch (JsonException) { preferences = new JsonObject(); }
+        preferences["zscripter_handoff_folder"] = Path.GetFullPath(folder);
+        AtomicFile.WriteAllText(path, preferences.ToJsonString(IndentedOptions));
+    }
+
     public static void SaveTonightQueue(string path, IReadOnlyList<PlayerQueueItem> items)
     {
         JsonObject preferences;

@@ -5,6 +5,39 @@ namespace VniteGameCache.ControlPanel.Tests;
 public sealed class PlayerShellStateTests
 {
     [Fact]
+    public void HandoffFolderRoundTripsWithQueueAndRecoversFromMalformedPreferences()
+    {
+        using var fixture = new PreferencesFixture();
+        Assert.Null(PlayerShellState.ReadHandoffFolder(fixture.Path));
+        var folder = Path.GetDirectoryName(fixture.Path)!;
+        File.WriteAllText(fixture.Path, "{");
+        Assert.Null(PlayerShellState.ReadHandoffFolder(fixture.Path));
+        PlayerShellState.SaveHandoffFolder(fixture.Path, folder);
+        PlayerShellState.SaveTonightQueue(fixture.Path, [new PlayerQueueItem("1", "Fixture")]);
+        Assert.Equal(folder, PlayerShellState.ReadHandoffFolder(fixture.Path));
+        PlayerShellState.SaveHandoffFolder(fixture.Path, folder);
+        Assert.Single(PlayerShellState.ReadTonightQueue(fixture.Path));
+        File.WriteAllText(fixture.Path, """{"zscripter_handoff_folder":false}""");
+        Assert.Null(PlayerShellState.ReadHandoffFolder(fixture.Path));
+    }
+
+    [Fact]
+    public void BakeControlsStartUncheckedAndOfferOnlyValidDictionaries()
+    {
+        var preview = new VniteGameCache.Caching.ZScripterExportPreview("RPG Maker MZ", [], 0, 0, [])
+        {
+            Translations = [new("A翻译.json", 1, true), new("bad.json", 0, false)]
+        };
+        var pair = MainForm.BakeControls(preview);
+        using var bake = pair.Bake;
+        using var dictionaries = pair.Dictionaries;
+        Assert.False(bake.Checked);
+        Assert.False(dictionaries.Enabled);
+        Assert.Equal("A翻译.json", dictionaries.SelectedItem);
+        Assert.Single(dictionaries.Items.Cast<string>());
+    }
+
+    [Fact]
     public void Player_is_default_and_switching_persists_only_view_preference()
     {
         using var fixture = new PreferencesFixture();

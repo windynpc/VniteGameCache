@@ -8,28 +8,47 @@ using VniteGameCache.Persistence;
 namespace VniteGameCache.Caching;
 
 public sealed record ZScripterExportOptions(bool IncludeGame = true, string? SaveDirectory = null,
-    bool IncludeTranslation = false, bool Deflate = false);
+    bool IncludeTranslation = false, bool Deflate = false, string? BakeMToolTranslationPath = null);
 public sealed record ZScripterExportPreview(string Engine, IReadOnlyList<string> Issues, long InputBytes,
     int FileCount, IReadOnlyList<string> SaveDirectories)
 {
     public bool Ready => Issues.Count == 0;
+    public IReadOnlyList<ZScripterTranslation> Translations { get; init; } = [];
+    public int LocalPatchCount { get; init; }
+    public bool UnverifiedBaseline { get; init; }
+    public int Replacements { get; init; }
+    public int AffectedFiles { get; init; }
 }
-public sealed record ZScripterExportReceipt(string ZipPath, string? ExportId, long ZipBytes);
+public sealed record ZScripterExportReceipt(string ZipPath, string? ExportId, long ZipBytes, int Replacements = 0, int AffectedFiles = 0);
 public sealed record ZScripterBaseline(string ExportId, string GameId, string Version, string SaveDirectory,
     string SaveFingerprint, DateTimeOffset ExportedUtc);
 
 public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, string stateRoot)
 {
     private sealed record Member(string Path, long Size, long Stamp);
-    private sealed record ExportPlan(ZScripterExportPreview Preview, Member[] Included, string? Version);
+    private sealed record ExportPlan(ZScripterExportPreview Preview, Member[] Included, string? Version, RpgMakerMToolBaker? Baker = null);
     private static readonly string[] SaveNames = ["save", "saves", "savedata", "userdata"];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public static string DefaultRoot => Path.Combine(
         VniteGameCache.Contracts.VgcPaths.DataRoot, "zscripter-handoff");
 
-    public ZScripterExportPreview PreviewExport(string gameId, ZScripterExportOptions options) =>
-        Plan(GetGame(gameId), options).Preview;
+    public ZScripterExportPreview PreviewExport(string gameId, ZScripterExportOptions options)
+    {
+        var game = GetGame(gameId);
+        var plan = Plan(game, options, discover: true);
+        if (!plan.Preview.Ready || plan.Baker is not { } baker) return plan.Preview;
+        try
+        {
+            foreach (var file in plan.Included.Where(f => baker.Targets(f.Path)))
+            {
+                using var input = File.OpenRead(LocalCacheDiff.Under(game.CacheRoot, file.Path));
+                baker.Write(file.Path, input, Stream.Null);
+            }
+            return plan.Preview with { Replacements = baker.Replacements, AffectedFiles = baker.AffectedFiles };
+        }
+        catch (IOException error) { return plan.Preview with { Issues = [error.Message] }; }
+    }
 
     public ZScripterExportReceipt Export(string gameId, ZScripterExportOptions options, string destination, bool outbox)
     {
@@ -38,6 +57,11 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
         var plan = Plan(game, options);
         if (!plan.Preview.Ready) throw new IOException(string.Join(Environment.NewLine, plan.Preview.Issues));
 
+        if (plan.Baker != null)
+        {
+            SaveRadar.EnsureLocalUnlinked(destination);
+            SaveRadar.EnsureLocalUnlinked(stateRoot);
+        }
         CheckOutsideGames(destination);
         CheckOutsideGames(stateRoot);
         var outputRoot = outbox ? Child(destination, "Outbox") : destination;
@@ -64,13 +88,15 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
                     var compression = options.Deflate ? CompressionLevel.Optimal : CompressionLevel.NoCompression;
                     foreach (var file in plan.Included)
                     {
-                        using var input = File.OpenRead(Child(game.CacheRoot, file.Path));
+                        using var input = File.OpenRead(LocalCacheDiff.Under(game.CacheRoot, file.Path));
                         if (input.Length != file.Size) throw new IOException($"导出期间文件已变化：{file.Path}");
                         var relativeSave = savePrefix is not null && file.Path.StartsWith(savePrefix, StringComparison.OrdinalIgnoreCase)
                             ? file.Path[savePrefix.Length..] : null;
                         var entry = archive.CreateEntry(options.IncludeGame || relativeSave is null ? file.Path : relativeSave, compression);
                         using var entryStream = entry.Open();
-                        if (relativeSave is null) input.CopyTo(entryStream);
+                        if (relativeSave == null && plan.Baker is { } baker && baker.Targets(file.Path))
+                            baker.Write(file.Path, input, entryStream);
+                        else if (relativeSave is null) input.CopyTo(entryStream);
                         else
                         {
                             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -88,7 +114,8 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
                 output.Flush(flushToDisk: true);
             }
             var current = Plan(game, options);
-            if (!current.Preview.Ready || current.Version != plan.Version || !current.Included.SequenceEqual(plan.Included))
+            if (!current.Preview.Ready || current.Version != plan.Version || current.Baker?.DictionaryHash != plan.Baker?.DictionaryHash ||
+                !current.Included.SequenceEqual(plan.Included))
                 throw new IOException("导出期间游戏文件已变化，请重试。");
 
             if (options.SaveDirectory is { } directory)
@@ -99,18 +126,21 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
                 WriteNewJson(baselinePath, baseline);
             }
             File.Move(staged, zip);
-            return new(zip, options.SaveDirectory is null ? null : id, new FileInfo(zip).Length);
+            return new(zip, options.SaveDirectory is null ? null : id, new FileInfo(zip).Length,
+                plan.Baker?.Replacements ?? 0, plan.Baker?.AffectedFiles ?? 0);
         }
         catch
         {
-            if (!File.Exists(zip)) File.Delete(baselinePath);
+            if (!File.Exists(zip) && File.Exists(baselinePath)) File.Delete(baselinePath);
             throw;
         }
         finally { File.Delete(staged); }
     }
 
-    private ExportPlan Plan(GameRecord game, ZScripterExportOptions options, bool allowMissingSave = false)
+    private ExportPlan Plan(GameRecord game, ZScripterExportOptions options, bool allowMissingSave = false, bool discover = false)
     {
+        LocalCacheDiff.Separate(game.CacheRoot, game.SourceRoot);
+        SaveRadar.EnsureLocalUnlinked(game.CacheRoot);
         if (!Directory.Exists(game.CacheRoot) || !CacheStaging.IsUnlinkedDirectory(game.CacheRoot))
             return new(new("Unknown", ["请先准备完整的本地游戏缓存。"], 0, 0, []), [], null);
         var archive = new ArchiveSourceRepository(factory).GetByGameId(game.GameId);
@@ -209,14 +239,51 @@ public sealed partial class ZScripterHandoff(SqliteConnectionFactory factory, st
                 .Select(file => new { file.Path, Hash = TranslationAssets.Hash(Child(game.CacheRoot, file.Path)) }).ToArray()
         }) : null;
 
+        // Keep the pre-existing PC version calculation independent of all ZIP-only choices.
+        var translations = new List<ZScripterTranslation>();
+        RpgMakerMToolBaker? baker = null;
+        var canBake = engine is "RPG Maker MV" or "RPG Maker MZ" &&
+            (webRoot.Length == 0 || webRoot.Equals("www/", StringComparison.OrdinalIgnoreCase));
+        var selected = options.BakeMToolTranslationPath?.Replace('\\', '/');
+        foreach (var file in files.Values.Where(f => !IsSave(f.Path) && RpgMakerMToolBaker.IsDictionary(f.Path) &&
+                     (discover || string.Equals(f.Path, selected, StringComparison.OrdinalIgnoreCase))))
+        {
+            try
+            {
+                var dictionary = new RpgMakerMToolBaker(game.CacheRoot, file.Path, webRoot);
+                translations.Add(new(file.Path, dictionary.Entries, canBake));
+                if (canBake && options.IncludeGame && string.Equals(file.Path, selected, StringComparison.OrdinalIgnoreCase))
+                    baker = dictionary;
+            }
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+            {
+                translations.Add(new(file.Path, 0, false, "词典无效、不可读或超过 8 MiB"));
+            }
+        }
+        if (selected != null && baker == null)
+            issues.Add("注入需要 MV/MZ 本体及缓存中有效的 MTool 相对路径词典。");
+        if (discover)
+        {
+            foreach (var path in files.Keys.Where(p => !IsSave(p) && TranslationAssets.IsTranslationMember(p) &&
+                         !RpgMakerMToolBaker.IsDictionary(p)))
+                translations.Add(new(path, 0, false, "原始译文，不可注入"));
+            var tl = files.Keys.Count(path => path.StartsWith("game/tl/", StringComparison.OrdinalIgnoreCase) && !IsSave(path));
+            if (tl > 0) translations.Add(new("game/tl/", tl, false));
+        }
+        var audit = discover ? new LocalCacheDiff(factory).Scan(game) : null;
         var included = files.Values.Where(file =>
                 selectedSave is not null && file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase) &&
                     IsSupportedSave(selectedSave, file.Path[(selectedSave.Length + 1)..]) ||
-                options.IncludeGame && !IsSave(file.Path) && (options.IncludeTranslation || !IsPatch(file.Path)))
+                options.IncludeGame && !IsSave(file.Path) && (options.IncludeTranslation || !IsPatch(file.Path) && !RpgMakerMToolBaker.IsDictionary(file.Path)))
             .OrderBy(file => file.Path, StringComparer.OrdinalIgnoreCase).ToArray();
         if (!allowMissingSave && selectedSave is not null && !included.Any(file => file.Path.StartsWith(selectedSave + "/", StringComparison.OrdinalIgnoreCase)))
             issues.Add("所选存档目录没有可导出的存档。");
-        return new(new(engine, issues, included.Sum(file => file.Size), included.Length, saveDirectories), included, version);
+        return new(new(engine, issues, included.Sum(file => file.Size), included.Length, saveDirectories)
+        {
+            Translations = translations,
+            LocalPatchCount = audit?.Items.Count(i => i.Kind == "LocalPatchOrMod") ?? 0,
+            UnverifiedBaseline = audit?.HasUnverified ?? false
+        }, included, version, baker);
 
         void Require(string relative)
         {

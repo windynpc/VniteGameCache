@@ -32,8 +32,10 @@ internal sealed partial class MainForm
             dialog.Controls.Add(layout);
 
             var summary = new Label { AutoSize = true, MaximumSize = new Size(540, 0) };
+            var assets = new ListBox { Width = 535, Height = 80, HorizontalScrollbar = true };
             var body = new CheckBox { Text = "包含游戏本体（取消后仅导出存档）", Checked = true, AutoSize = true };
             var translation = new CheckBox { Text = "包含已确认译文与补丁", AutoSize = true };
+            var (bake, dictionaries) = BakeControls(initial);
             var saves = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 535 };
             saves.Items.Add("不包含存档");
             foreach (var directory in initial.SaveDirectories) saves.Items.Add("包含已确认当前存档 · " + directory);
@@ -52,16 +54,28 @@ internal sealed partial class MainForm
             destination.SelectedIndexChanged += (_, _) => ShowDestination();
             ShowDestination();
             var export = new Button { Text = "导出 ZIP", AutoSize = true };
-            layout.Controls.AddRange([summary, body, saves, translation, compression, destination, outboxPath, choose, export]);
+            layout.Controls.AddRange([summary, assets, body, saves, translation, bake, dictionaries,
+                compression, destination, outboxPath, choose, export]);
 
             ZScripterExportOptions Options() => new(body.Checked,
                 saves.SelectedIndex > 0 ? initial.SaveDirectories[saves.SelectedIndex - 1] : null,
-                body.Checked && translation.Checked, compression.SelectedIndex == 1);
+                body.Checked && translation.Checked, compression.SelectedIndex == 1,
+                BakeMToolTranslationPath: body.Checked && bake.Checked ? dictionaries.SelectedItem as string : null);
             void ShowPreview(ZScripterExportPreview preview)
             {
+                assets.Items.Clear();
+                foreach (var item in preview.Translations)
+                {
+                    var unit = item.RelativePath == "game/tl/" ? "个文件" : "条词条";
+                    var detail = item.Diagnostic ?? $"{item.Entries} {unit}";
+                    assets.Items.Add($"{item.RelativePath} · {detail}");
+                }
+                assets.Visible = assets.Items.Count > 0;
                 summary.Text = $"{row.Name}\n{preview.Engine} · {(preview.Ready ? "完整性检查通过" : "完整性检查未通过")}\n" +
                     $"预计输入 {preview.InputBytes / 1048576d:N1} MiB · {preview.FileCount} 个文件\n" +
-                    string.Join("\n", preview.Issues.Take(8));
+                    $"本地补丁 {preview.LocalPatchCount} 项{(preview.UnverifiedBaseline ? "（部分基线无法核验）" : "")}\n" +
+                    (bake.Checked && body.Checked ? $"\n预计替换 {preview.Replacements} 处，影响 {preview.AffectedFiles} 个文件" : "") +
+                    "\n" + string.Join("\n", preview.Issues.Take(8));
                 export.Enabled = preview.Ready;
             }
 
@@ -69,6 +83,8 @@ internal sealed partial class MainForm
             async void RefreshPreview(object? _, EventArgs args)
             {
                 translation.Enabled = body.Checked;
+                bake.Enabled = body.Checked && dictionaries.Items.Count > 0;
+                dictionaries.Enabled = bake.Enabled && bake.Checked;
                 var ticket = ++request;
                 var options = Options();
                 export.Enabled = false;
@@ -83,6 +99,8 @@ internal sealed partial class MainForm
                 }
             }
 
+            bake.CheckedChanged += RefreshPreview;
+            dictionaries.SelectedIndexChanged += RefreshPreview;
             body.CheckedChanged += RefreshPreview;
             saves.SelectedIndexChanged += RefreshPreview;
             translation.CheckedChanged += RefreshPreview;
@@ -99,7 +117,9 @@ internal sealed partial class MainForm
                 try
                 {
                     var result = await Task.Run(() => service.Export(row.GameId, options, directory, outbox));
-                    MessageBox.Show(dialog, result.ZipPath + (result.ExportId is { } id
+                    MessageBox.Show(dialog, result.ZipPath +
+                        (options.BakeMToolTranslationPath == null ? "" : $"\n仅修改 ZIP，替换 {result.Replacements} 处，影响 {result.AffectedFiles} 个文件。") +
+                        (result.ExportId is { } id
                         ? $"\n存档导出编号 {id}\n回传完整存档 ZIP 时请使用 {ZScripterHandoff.ReturnFileName(id)}，放入交接目录的 Inbox/。" : ""), "导出完成");
                     dialog.Close();
                 }
@@ -188,6 +208,19 @@ internal sealed partial class MainForm
         catch (Exception error) { MessageBox.Show(this, error.Message, "移动端存档"); }
     }
 
+    internal static (CheckBox Bake, ComboBox Dictionaries) BakeControls(ZScripterExportPreview preview)
+    {
+        var dictionaries = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 535, Enabled = false };
+        foreach (var item in preview.Translations.Where(t => t.CanBake)) dictionaries.Items.Add(item.RelativePath);
+        if (dictionaries.Items.Count > 0) dictionaries.SelectedIndex = 0;
+        var bake = new CheckBox
+        {
+            Text = "注入 MTool 词典（仅修改导出 ZIP，不改 PC 或 NAS，不同步存档）",
+            Checked = false, Enabled = dictionaries.Items.Count > 0, AutoSize = true
+        };
+        return (bake, dictionaries);
+    }
+
     private string? _handoffFolder;
 
     private string? PickHandoffFolder(string description, bool remember)
@@ -195,7 +228,15 @@ internal sealed partial class MainForm
         using var picker = new FolderBrowserDialog { Description = description, UseDescriptionForTitle = true,
             SelectedPath = remember ? _handoffFolder ?? Path.Combine(ZScripterHandoff.DefaultRoot, "Exchange") : "" };
         if (picker.ShowDialog(this) != DialogResult.OK) return null;
-        if (remember) _handoffFolder = picker.SelectedPath;
+        if (remember)
+        {
+            try { PlayerShellState.SaveHandoffFolder(_uiPreferencesPath, picker.SelectedPath); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                MessageBox.Show(this, $"本次可继续使用所选目录，偏好保存失败。{error.Message}", "交接目录");
+            }
+            _handoffFolder = picker.SelectedPath;
+        }
         return picker.SelectedPath;
     }
 }
