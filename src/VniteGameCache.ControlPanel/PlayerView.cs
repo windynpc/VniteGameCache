@@ -36,9 +36,10 @@ internal sealed partial class MainForm
         if (_startupArgs.Any(arg => arg is "--adopt" or "--cleanup")) _shell = new PlayerShellState(ConsoleView.Expert);
         _tonight.Load(PlayerShellState.ReadTonightQueue(_uiPreferencesPath));
         _expertView = expert;
-        var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Padding = new Padding(14, 8, 14, 0) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -63,6 +64,7 @@ internal sealed partial class MainForm
         content.Controls.Add(expert);
         content.Controls.Add(_playerView);
         outer.Controls.Add(content, 0, 1);
+        outer.Controls.Add(_hoverLine, 0, 2);
         Controls.Add(outer);
         RefreshTonightQueue();
         ApplyShellView();
@@ -71,7 +73,6 @@ internal sealed partial class MainForm
         try
         {
             var menu = new ContextMenuStrip();
-            ControlPanelTooltips.BindMenu(menu);
             menu.Items.Add("打开控制台", null, (_, _) => RestoreFromTray());
             menu.Items.Add("完全退出", null, (_, _) =>
             {
@@ -127,6 +128,7 @@ internal sealed partial class MainForm
         (player ? _playerView : _expertView).BringToFront();
         _switchView!.Text = player ? "切换到专家视图" : "切换到玩家视图";
         if (player) RefreshPlayerRows();
+        else _preview.Request(null);
     }
 
     private void RestoreFromTray()
@@ -139,58 +141,37 @@ internal sealed partial class MainForm
 
     private Control CreatePlayerView()
     {
-        var player = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6, Padding = new Padding(14) };
-        player.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        player.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var player = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(12, 4, 12, 0) };
+        player.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        player.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        player.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));
         player.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var spaceHeader = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        spaceHeader.Controls.Add(_ssdLabel);
+        var spaceHeader = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
+        spaceHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        spaceHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        spaceHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _ssdLabel.Anchor = AnchorStyles.Left;
+        spaceHeader.Controls.Add(_ssdLabel, 0, 0);
+        _ssdSpace.Margin = new Padding(12, 14, 12, 14);
+        spaceHeader.Controls.Add(_ssdSpace, 1, 0);
         spaceHeader.Controls.Add(PlayerButton("一键释放空间", (_, _) =>
         {
             if (_playerWork is not { IsCompleted: false }) _playerWork = ReleasePlayerSpaceAsync();
         }));
         player.Controls.Add(spaceHeader, 0, 0);
-        player.SetColumnSpan(spaceHeader, 2);
-        player.Controls.Add(_ssdSpace, 0, 1);
-        player.SetColumnSpan(_ssdSpace, 2);
 
         var searchHeader = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, 6, 0, 4) };
         _playerSearchBox.TextChanged += (_, _) => RefreshPlayerCachedList();
         searchHeader.Controls.Add(new Label { Text = "本地即时搜索", AutoSize = true, Padding = new Padding(0, 5, 4, 0) });
         searchHeader.Controls.Add(_playerSearchBox);
-        player.Controls.Add(searchHeader, 0, 2);
-        player.SetColumnSpan(searchHeader, 2);
-
-        BindPreview();
-        player.Controls.Add(_preview, 0, 3);
-        player.SetColumnSpan(_preview, 2);
-
-        var cachedActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
-        GameRow? Selected() => (_cachedGames.SelectedItem as CachedPlayerGame)?.Row;
-        cachedActions.Controls.Add(PlayerButton("开始游戏", (_, _) => LaunchGameForRow(Selected())));
-        cachedActions.Controls.Add(PlayerButton("停止游戏", (_, _) => StopCurrentSession(Selected())));
-        cachedActions.Controls.Add(PlayerButton("固定保留 ▾", (sender, _) =>
-        {
-            if (sender is Control control) ShowPlayerPinMenu(control, Selected());
-        }));
-        cachedActions.Controls.Add(PlayerButton("启动策略 ▾", (sender, _) =>
-        {
-            if (sender is Control control) ShowPlayerPolicyMenu(control, Selected());
-        }));
-        cachedActions.Controls.Add(PlayerButton("存档雷达与时间线", (_, _) => OpenSaveRadar(Selected())));
-        cachedActions.Controls.Add(PlayerButton("薄壳切换", (_, _) => OpenThinShellManagerDialog(Selected()?.GameId)));
-        cachedActions.Controls.Add(PlayerButton("发送到 ZScripter", (_, _) => SendToZScripter(Selected())));
-        cachedActions.Controls.Add(PlayerButton("接回存档", (_, _) => ImportZScripter(Selected(), undo: false)));
-        cachedActions.Controls.Add(PlayerButton("撤销接回", (_, _) => ImportZScripter(Selected(), undo: true)));
-        cachedActions.Controls.Add(PlayerButton("启动模式", (_, _) => ChangeLaunchMode(Selected())));
-        cachedActions.Controls.Add(PlayerButton("添加目录", (_, _) => AddStandaloneDirectory()));
-        cachedActions.Controls.Add(PlayerButton("添加压缩包", async (_, _) => await RequestArchiveImportAsync(true)));
+        _addMenu.Items.Add("添加目录", null, (_, _) => AddStandaloneDirectory());
+        _addMenu.Items.Add("添加压缩包", null, async (_, _) => await RequestArchiveImportAsync(true));
+        searchHeader.Controls.Add(PlayerButton("+ 添加游戏 ▾", (sender, _) => Below(_addMenu, (Control)sender!)));
+        _previewToggle = CreateButton("隐藏预览", (_, _) => TogglePreview());
+        searchHeader.Controls.Add(_previewToggle);
+        player.Controls.Add(searchHeader, 0, 1);
 
         var queueFooter = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3 };
         queueFooter.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -232,10 +213,8 @@ internal sealed partial class MainForm
         queueFooter.Controls.Add(_tonightProgress, 0, 1);
         queueFooter.Controls.Add(queueActions, 0, 2);
 
-        player.Controls.Add(PlayerList("已缓存与独立游戏", _cachedGames, cachedActions), 0, 4);
-        player.Controls.Add(PlayerList("今晚玩", _tonightGames, queueFooter), 1, 4);
-        player.Controls.Add(_playerStatus, 0, 5);
-        player.SetColumnSpan(_playerStatus, 2);
+        player.Controls.Add(CreateExplorer(queueFooter), 0, 2);
+        player.Controls.Add(_playerStatus, 0, 3);
         return player;
     }
 
@@ -245,20 +224,22 @@ internal sealed partial class MainForm
         _playerPinMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    internal void BuildPlayerPinMenu(GameRow? row)
+    internal void BuildPlayerPinMenu(GameRow? row) => FillPinMenu(_playerPinMenu.Items, row);
+
+    private void FillPinMenu(ToolStripItemCollection items, GameRow? row)
     {
-        _playerPinMenu.Items.Clear();
+        items.Clear();
         if (row is null || string.IsNullOrWhiteSpace(row.GameId))
         {
-            _playerPinMenu.Items.Add(new ToolStripMenuItem("请先选择一款游戏") { Enabled = false });
+            items.Add(new ToolStripMenuItem("请先选择一款游戏") { Enabled = false });
             return;
         }
 
-        _playerPinMenu.Items.Add("永久固定（免自动清理）", null, (_, _) => ApplyPinRetention(row, permanent: true, days: null));
-        _playerPinMenu.Items.Add("临时保留 7 天", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 7));
-        _playerPinMenu.Items.Add("临时保留 30 天", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 30));
-        _playerPinMenu.Items.Add(new ToolStripSeparator());
-        _playerPinMenu.Items.Add("取消固定", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 0));
+        items.Add("永久固定（免自动清理）", null, (_, _) => ApplyPinRetention(row, permanent: true, days: null));
+        items.Add("临时保留 7 天", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 7));
+        items.Add("临时保留 30 天", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 30));
+        items.Add(new ToolStripSeparator());
+        items.Add("取消固定", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 0));
     }
 
     private void ApplyPinRetention(GameRow row, bool permanent, int? days)
@@ -299,18 +280,20 @@ internal sealed partial class MainForm
         _playerPolicyMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    internal void BuildPlayerPolicyMenu(GameRow? row)
+    internal void BuildPlayerPolicyMenu(GameRow? row) => FillPolicyMenu(_playerPolicyMenu.Items, row);
+
+    private void FillPolicyMenu(ToolStripItemCollection items, GameRow? row)
     {
-        _playerPolicyMenu.Items.Clear();
+        items.Clear();
         if (row is not null && !string.IsNullOrWhiteSpace(row.GameId))
         {
-            _playerPolicyMenu.Items.Add("纯本地离线（OfflineLaunch · 零 NAS 访问）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.OfflineLaunch));
-            _playerPolicyMenu.Items.Add("智能 / 跟随全局（FastLaunch）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.FastLaunch));
-            _playerPolicyMenu.Items.Add("严格校验（StrictLaunch）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.StrictLaunch));
-            _playerPolicyMenu.Items.Add(new ToolStripSeparator());
+            items.Add("纯本地离线（OfflineLaunch · 零 NAS 访问）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.OfflineLaunch));
+            items.Add("智能 / 跟随全局（FastLaunch）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.FastLaunch));
+            items.Add("严格校验（StrictLaunch）", null, (_, _) => SetGameLaunchPolicy(row, LaunchPolicy.StrictLaunch));
+            items.Add(new ToolStripSeparator());
         }
 
-        _playerPolicyMenu.Items.Add("设置全局默认启动策略…", null, (_, _) => ChangeGlobalLaunchPolicy());
+        items.Add("设置全局默认启动策略…", null, (_, _) => ChangeGlobalLaunchPolicy());
     }
 
     private Button PlayerButton(string label, EventHandler handler)
@@ -318,18 +301,6 @@ internal sealed partial class MainForm
         var button = CreateButton(label, handler);
         _playerActions.Add(button);
         return button;
-    }
-
-    private static Control PlayerList(string title, ListBox list, Control actions)
-    {
-        var box = new GroupBox { Text = title, Dock = DockStyle.Fill };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(6) };
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(list, 0, 0);
-        layout.Controls.Add(actions, 0, 1);
-        box.Controls.Add(layout);
-        return box;
     }
 
     private sealed record CachedPlayerGame(GameRow Row)
@@ -376,7 +347,7 @@ internal sealed partial class MainForm
         foreach (var row in visible) _cachedGames.Items.Add(new CachedPlayerGame(row));
         var index = Array.FindIndex(visible, row => row.GameId == selected);
         if (visible.Length > 0) _cachedGames.SelectedIndex = Math.Max(0, index);
-        else ShowPreview(null);
+        if (visible.Length == 0 || _tonightTab.Checked) RefreshPreview();
     }
 
     private void RefreshSsdSpace()
@@ -387,6 +358,7 @@ internal sealed partial class MainForm
                 _allRows.FirstOrDefault(row => Path.IsPathFullyQualified(row.CacheRoot))?.CacheRoot;
             if (!string.IsNullOrWhiteSpace(root) && Path.GetPathRoot(root) is { Length: > 0 } driveRoot)
             {
+                if (!PlayerPreviewFiles.IsLocalDrive(driveRoot)) throw new IOException();
                 var drive = new DriveInfo(driveRoot);
                 if (drive.DriveType == DriveType.Fixed && drive.IsReady && drive.TotalSize > 0)
                 {
@@ -404,9 +376,13 @@ internal sealed partial class MainForm
 
     private void RefreshTonightQueue()
     {
+        var selected = (_tonightGames.SelectedItem as PlayerQueueItem)?.Id;
         _tonightGames.Items.Clear();
         foreach (var item in _tonight.Items) _tonightGames.Items.Add(item);
-        if (_tonightGames.Items.Count > 0) _tonightGames.SelectedIndex = 0;
+        _tonightTab.Text = $"今晚玩 ({_tonightGames.Items.Count})";
+        if (_tonightGames.Items.Count > 0)
+            _tonightGames.SelectedIndex = Math.Max(0, Array.FindIndex(_tonight.Items.ToArray(), item => item.Id == selected));
+        else if (_tonightTab.Checked) RefreshPreview();
     }
 
     private void PersistTonightQueueSafe()
@@ -422,7 +398,9 @@ internal sealed partial class MainForm
 
     private void SetPlayerBusy(bool busy, bool cancellable = false)
     {
+        _playerBusy = busy;
         foreach (var button in _playerActions) button.Enabled = !busy;
+        UpdatePlayerActions();
         _cancelTonight!.Enabled = cancellable;
     }
 

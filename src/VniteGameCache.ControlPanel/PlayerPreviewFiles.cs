@@ -24,15 +24,21 @@ internal sealed class PlayerPreviewFiles(
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Reject redirectors and all SUBST targets before even asking for drive type.
+    internal static bool IsLocalDrive(string root, Func<string, string?>? resolve = null)
+    {
+        if (root.Length != 3 || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\') return false;
+        var target = (resolve ?? ResolveDevice)(root[..2]);
+        return target != null && Regex.IsMatch(target, @"^\\Device\\HarddiskVolume[0-9]+\z") &&
+            new DriveInfo(root).DriveType == DriveType.Fixed;
+    }
+
     internal bool Check(string path, bool directory = false, bool allowMissing = false)
     {
         if (path.Length < 4 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\') return false;
         var parts = path[3..].Split('\\');
         if (!parts.All(SafePart)) return false;
-        var target = (device ?? ResolveDevice)(path[..2]);
-        if (target == null || !Regex.IsMatch(target, @"^\\Device\\HarddiskVolume[0-9]+\z")) return false;
         var current = path[..3];
-        if (new DriveInfo(current).DriveType != DriveType.Fixed) return false;
+        if (!IsLocalDrive(current, device)) return false;
         for (var i = 0; i < parts.Length; i++)
         {
             current = Path.Combine(current, parts[i]);

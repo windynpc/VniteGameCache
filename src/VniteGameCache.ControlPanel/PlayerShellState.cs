@@ -26,6 +26,22 @@ internal sealed class PlayerShellState
     public void ToggleView() => View = View == ConsoleView.Player ? ConsoleView.Expert : ConsoleView.Player;
     public void RequestExit() => ExitRequested = true;
 
+    internal static bool ReadPreviewVisible(string path)
+    {
+        try { return ReadObject(path)["player_preview_visible"]?.GetValue<bool>() ?? true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        { return true; }
+    }
+
+    internal static void SavePreviewVisible(string path, bool visible)
+    {
+        JsonObject preferences;
+        try { preferences = ReadObject(path); }
+        catch (JsonException) { preferences = new JsonObject(); }
+        preferences["player_preview_visible"] = visible;
+        AtomicFile.WriteAllText(path, preferences.ToJsonString(IndentedOptions));
+    }
+
     public ConsoleCloseAction CloseAction(bool userClosing, bool trayReady) =>
         userClosing && trayReady && !ExitRequested ? ConsoleCloseAction.HideToTray : ConsoleCloseAction.Exit;
 

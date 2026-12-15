@@ -53,7 +53,8 @@ public sealed class TooltipTests
     {
         var tips = Assert.IsType<ControlPanelTooltips>(ControlPanelTooltips.For(form)).Tips;
         Assert.True(tips.ShowAlways);
-        Assert.Equal((400, 150, 12000), (tips.InitialDelay, tips.ReshowDelay, tips.AutoPopDelay));
+        Assert.True(tips.IsBalloon);
+        Assert.Equal((250, 100, 12000), (tips.InitialDelay, tips.ReshowDelay, tips.AutoPopDelay));
         var controls = Walk(form).Where(c => c is ButtonBase or ComboBox or NumericUpDown or ListView ||
             c is TextBox { ReadOnly: false, Parent: not NumericUpDown });
         Assert.NotEmpty(controls);
@@ -103,6 +104,189 @@ public sealed class TooltipTests
     private static MainForm.GameRow Row(string root) => new("", "Fixture", Guid.NewGuid().ToString(),
         Guid.NewGuid().ToString(), ManagementIntent.Managed, "已接管", "", "已缓存", "", "", "", 0, "",
         root, root, "", "", "");
+
+    private static T Field<T>(MainForm main, string key) => (T)typeof(MainForm)
+        .GetField(key, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(main)!;
+
+    private static void Raise(object target, string method, EventArgs args) =>
+        (target is Control ? typeof(Control) : typeof(ToolStripItem))
+            .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(target, [args]);
+
+    [Fact]
+    public void HoverUpdatesImmediatelyAndOldLeaveDoesNotEraseNewTarget() => Isolated((main, root) =>
+    {
+        main.Show();
+        Application.DoEvents();
+        var status = Field<Label>(main, "_hoverLine");
+        var tips = Check(main);
+        var add = Walk(main).OfType<Button>().Single(b => b.Text == "+ 添加游戏 ▾");
+        var toggle = Field<Button>(main, "_previewToggle");
+        Raise(add, "OnMouseEnter", EventArgs.Empty);
+        Assert.Equal("+ 添加游戏", tips.ToolTipTitle);
+        Assert.Contains("网络来源", status.Text);
+        Assert.DoesNotContain("网络来源", tips.GetToolTip(add)!);
+        Raise(toggle, "OnMouseEnter", EventArgs.Empty);
+        Raise(add, "OnMouseLeave", EventArgs.Empty);
+        Assert.Contains("Alt+P", status.Text);
+        Assert.Equal("隐藏预览", tips.ToolTipTitle);
+        Raise(toggle, "OnMouseLeave", EventArgs.Empty);
+        Assert.Equal(MainForm.HoverDefault, status.Text);
+        Assert.Equal("批量清除缓存", ControlPanelTooltips.ShortName("批量清除缓存（2 个） ▾\n详情"));
+        Assert.Equal("今晚玩", ControlPanelTooltips.ShortName("今晚玩 (15)"));
+        var play = Field<Button>(main, "_play");
+        Assert.False(play.Enabled);
+        var host = play.Parent!;
+        Raise(host, "OnMouseMove", new MouseEventArgs(MouseButtons.None, 0, play.Left + 2, play.Top + 2, 0));
+        Assert.Contains("【开始游戏】", status.Text);
+        Assert.Contains("NAS", status.Text);
+        Raise(host, "OnMouseMove", new MouseEventArgs(MouseButtons.None, 0, -1, -1, 0));
+        Assert.Equal(MainForm.HoverDefault, status.Text);
+        main.Close();
+    });
+
+    [Fact]
+    public void PlayerMenusCoverActionsAndLateNestedItemsRestoreOnClose() => Isolated((main, root) =>
+    {
+        main.Show();
+        var status = Field<Label>(main, "_hoverLine");
+        var menu = Field<ContextMenuStrip>(main, "_playerListMenu");
+        var row = Row(root);
+        main.BuildPlayerListMenu(row);
+        var labels = VerifyMenu(menu).ToArray();
+        foreach (var label in new[] { "开始游戏", "停止游戏", "固定保留 ▾", "启动策略 ▾", "存档雷达与时间线",
+            "本地差异与补丁", "薄壳切换", "启动模式", "加入今晚玩", "发送到 ZScripter", "接回存档",
+            "撤销接回", "打开本地缓存目录", "临时保留 7 天", "设置全局默认启动策略…" })
+            Assert.Contains(label, labels);
+        main.BuildPlayerListMenu(row with { CacheStatus = "运行中" });
+        Assert.False(menu.Items[0].Enabled);
+        Assert.True(menu.Items[1].Enabled);
+        var add = Field<ContextMenuStrip>(main, "_addMenu");
+        Assert.Equal(new[] { "添加目录", "添加压缩包" }, VerifyMenu(add));
+        var parent = new ToolStripMenuItem("启动策略 ▾");
+        add.Items.Add(parent);
+        var child = parent.DropDownItems.Add("添加目录");
+        Assert.NotEmpty(child.ToolTipText!);
+        add.Show(main, new Point(12, 12));
+        parent.ShowDropDown();
+        var point = child.Bounds.Location + new Size(6, 6);
+        Assert.Same(child, parent.DropDown.GetItemAt(point));
+        typeof(ToolStrip).GetMethod("OnMouseMove", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(parent.DropDown, [new MouseEventArgs(MouseButtons.None, 0, point.X, point.Y, 0)]);
+        Assert.Contains("【添加目录】", status.Text);
+        Assert.Contains("NAS", status.Text);
+        Raise(add, "OnMouseLeave", EventArgs.Empty);
+        Assert.Contains("【添加目录】", status.Text);
+        add.Close();
+        Assert.Equal(MainForm.HoverDefault, status.Text);
+        main.Close();
+    });
+
+    [Fact]
+    public void PreviewPreferencePreservesOtherSettingsAndDefaultsVisible() => Isolated((main, root) =>
+    {
+        var path = Path.Combine(root, "prefs.json");
+        Assert.True(PlayerShellState.ReadPreviewVisible(path));
+        File.WriteAllText(path, "{broken");
+        Assert.True(PlayerShellState.ReadPreviewVisible(path));
+        File.WriteAllText(path, """{"player_preview_visible":"invalid","unknown":42}""");
+        Assert.True(PlayerShellState.ReadPreviewVisible(path));
+        PlayerShellState.SaveHandoffFolder(path, root);
+        PlayerShellState.SaveTonightQueue(path, [new("one", "Fixture")]);
+        PlayerShellState.SavePreviewVisible(path, false);
+        Assert.False(PlayerShellState.ReadPreviewVisible(path));
+        Assert.Equal(root, PlayerShellState.ReadHandoffFolder(path));
+        Assert.Single(PlayerShellState.ReadTonightQueue(path));
+        Assert.Contains("42", File.ReadAllText(path));
+    });
+
+    [Fact]
+    public void ExplorerKeysQueueAndCollapseUseTheRealPlayerSelection() => Isolated((main, root) =>
+    {
+        main.Show();
+        Application.DoEvents();
+        var split = Field<SplitContainer>(main, "_playerSplit");
+        var preview = Field<PlayerPreview>(main, "_preview");
+        var cached = Field<ListBox>(main, "_cachedGames");
+        var queue = Field<ListBox>(main, "_tonightGames");
+        var tab = Field<RadioButton>(main, "_tonightTab");
+        var rows = Field<List<MainForm.GameRow>>(main, "_allRows");
+        var a = Row(root) with { Name = "A", CacheRoot = "", SourceRoot = @"\\offline.invalid\share" };
+        var b = a with { Name = "B", GameId = "two", CacheStatus = "运行中" };
+        rows.AddRange([a, b]);
+        var count = 0;
+        preview.LoadPreview = (game, _) =>
+        {
+            Interlocked.Increment(ref count);
+            return new(game.Title + "\n徽章\n活动\n回执\n缓存\n存档\n补丁", new Bitmap(8, 8));
+        };
+        void Refresh(string method) => typeof(MainForm).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(main, null);
+        void WaitFor(string name) => Assert.True(SpinWait.SpinUntil(() =>
+        {
+            Application.DoEvents();
+            return preview.Cover.Image != null && preview.Summary.Text.StartsWith(name);
+        }, 3000));
+        bool Key(Keys key)
+        {
+            var args = new KeyEventArgs(key);
+            Raise(main, "OnKeyDown", args);
+            return args.SuppressKeyPress;
+        }
+        Refresh("RefreshPlayerCachedList");
+        cached.SelectedIndex = 1;
+        WaitFor("B");
+        Assert.Equal("停止游戏", Field<Button>(main, "_play").Text);
+        Assert.True(preview.Cover.Visible && preview.Actions.Visible && preview.Links.Visible);
+        Assert.Contains(Walk(preview), c => c is Label { Text: "B" });
+        Assert.True(split.Panel1.Width >= 320 && split.Panel2.Width >= 420);
+        Assert.True(preview.Actions.Top > preview.Cover.Height);
+        Assert.True(preview.Links.Top > preview.Actions.Bottom);
+        Assert.True(Field<ProgressBar>(main, "_ssdSpace").Height > 0);
+        var more = Field<ContextMenuStrip>(main, "_moreMenu");
+        preview.Actions.Controls.OfType<Button>().Single(button => button.Text == "更多操作 ▾").PerformClick();
+        Assert.Equal(9, VerifyMenu(more).Count());
+        more.Close();
+        var context = Field<ContextMenuStrip>(main, "_playerListMenu");
+        context.Show(cached, new Point(8, 8));
+        Assert.True(context.Visible);
+        Assert.False(context.Items[0].Enabled);
+        context.Close();
+        var enter = new KeyEventArgs(Keys.Enter);
+        Raise(cached, "OnKeyDown", enter);
+        Assert.True(enter.SuppressKeyPress);
+        Field<PlayerCacheQueue>(main, "_tonight").Add(new(a.GameId, a.Name));
+        Refresh("RefreshTonightQueue");
+        tab.Checked = true;
+        Assert.Equal("今晚玩 (1)", tab.Text);
+        Assert.True(queue.Visible && !cached.Visible);
+        Assert.True(Field<ComboBox>(main, "_queuePicker").Visible);
+        Assert.True(Field<Button>(main, "_cancelTonight").Visible);
+        WaitFor("A");
+        var image = preview.Cover.Image!;
+        Assert.True(Key(Keys.Alt | Keys.P));
+        Assert.True(split.Panel2Collapsed);
+        Assert.Null(preview.Cover.Image);
+        Assert.Throws<ArgumentException>(() => image.Width);
+        Assert.False(PlayerShellState.ReadPreviewVisible(Path.Combine(VgcPaths.ConfigRoot, "ui-preferences.json")));
+        Assert.True(Key(Keys.Control | Keys.F));
+        Assert.True(cached.Visible && Field<TextBox>(main, "_playerSearchBox").Focused);
+        Assert.Equal(1, cached.SelectedIndex);
+        cached.SelectedIndex = 0;
+        Assert.False(Key(Keys.P));
+        Assert.Equal(2, count);
+        Assert.True(Key(Keys.Alt | Keys.P));
+        WaitFor("A");
+        Field<Button>(main, "_switchView").PerformClick();
+        var expert = Field<TextBox>(main, "_searchBox");
+        expert.Text = "fixture";
+        Field<TabControl>(main, "_tabs").SelectedIndex = 2;
+        Assert.True(Key(Keys.Control | Keys.F));
+        Assert.True(expert.Focused);
+        Assert.Equal(expert.Text, expert.SelectedText);
+        Assert.False(Key(Keys.Alt | Keys.P));
+        Assert.True(Field<Label>(main, "_hoverLine").Visible);
+        main.Close();
+    });
 
     private static IEnumerable<string> VerifyMenu(ToolStrip menu)
     {

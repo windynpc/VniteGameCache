@@ -4,15 +4,11 @@ internal sealed partial class MainForm
 {
     private readonly PlayerPreview _preview = new();
 
-    private void BindPreview()
+    private void RefreshPreview()
     {
-        void Cached() => ShowPreview((_cachedGames.SelectedItem as CachedPlayerGame)?.Row);
-        void Tonight() => ShowPreview(_tonightGames.SelectedItem is PlayerQueueItem item
-            ? _allRows.FirstOrDefault(row => row.GameId == item.Id) : null);
-        _cachedGames.SelectedIndexChanged += (_, _) => { if (!_tonightGames.Focused) Cached(); };
-        _cachedGames.Enter += (_, _) => Cached();
-        _tonightGames.SelectedIndexChanged += (_, _) => { if (_tonightGames.Focused) Tonight(); };
-        _tonightGames.Enter += (_, _) => Tonight();
+        if (Disposing || IsDisposed) return;
+        UpdatePlayerActions();
+        ShowPreview(_shell.View == ConsoleView.Player && !_playerSplit.Panel2Collapsed ? PlayerSelection() : null);
     }
 
     private void ShowPreview(GameRow? row)
@@ -33,8 +29,10 @@ internal sealed partial class MainForm
 internal sealed class PlayerPreview : UserControl
 {
     internal readonly PictureBox Cover = new() { Size = new Size(116, 156), SizeMode = PictureBoxSizeMode.Zoom };
-    internal readonly Label Summary = new() { Dock = DockStyle.Fill, UseMnemonic = false, AutoEllipsis = true,
-        Text = "选择游戏查看本地预览", TextAlign = ContentAlignment.MiddleLeft };
+    internal readonly TableLayoutPanel Summary = new() { Dock = DockStyle.Top, AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Padding = new Padding(12) };
+    internal readonly FlowLayoutPanel Actions = new() { AutoSize = true, Dock = DockStyle.Fill };
+    internal readonly FlowLayoutPanel Links = new() { AutoSize = true, Dock = DockStyle.Fill };
     internal Func<PreviewGame, CancellationToken, PreviewResult> LoadPreview =
         new PlayerPreviewReader(new PlayerPreviewFiles()).Load;
 
@@ -51,11 +49,44 @@ internal sealed class PlayerPreview : UserControl
     internal PlayerPreview()
     {
         Dock = DockStyle.Fill;
-        MinimumSize = new Size(0, 156);
-        var left = new Panel { Dock = DockStyle.Left, Width = 130 };
-        left.Controls.Add(Cover);
+        AutoScroll = true;
+        Summary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var hero = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+        hero.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        hero.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        hero.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        hero.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        hero.Controls.Add(Cover, 0, 0);
+        hero.SetRowSpan(Cover, 2);
+        static Label Line() => new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false,
+            Margin = new Padding(10, 7, 6, 7) };
+        var title = Line();
+        var titleFont = new Font(Font.FontFamily, 15, FontStyle.Bold);
+        title.Font = titleFont;
+        title.Disposed += (_, _) => titleFont.Dispose();
+        var badges = Line();
+        var activity = Line();
+        var cache = Line();
+        var assets = Line();
+        hero.Controls.Add(title, 1, 0);
+        hero.Controls.Add(badges, 1, 1);
+        Summary.Controls.Add(hero);
+        Summary.Controls.Add(Actions);
+        Summary.Controls.Add(activity);
+        Summary.Controls.Add(cache);
+        Summary.Controls.Add(assets);
+        Summary.Controls.Add(Links);
+        Summary.TextChanged += (_, _) =>
+        {
+            var lines = Summary.Text.ReplaceLineEndings("\n").Split('\n');
+            title.Text = lines[0];
+            badges.Text = lines.ElementAtOrDefault(1) ?? "";
+            activity.Text = string.Join(Environment.NewLine, lines.Skip(2).Take(2));
+            cache.Text = lines.ElementAtOrDefault(4) ?? "";
+            assets.Text = string.Join(Environment.NewLine, lines.Skip(5));
+        };
+        Summary.Text = "选择游戏查看本地预览";
         Controls.Add(Summary);
-        Controls.Add(left);
         _timer.Tick += (_, _) => Publish();
     }
 

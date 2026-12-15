@@ -8,15 +8,18 @@ internal sealed partial class MainForm
 {
     private readonly Dictionary<string, string> _localAuditSummaries = new();
 
-    private void OpenLocalPatches()
+    private void OpenLocalPatches() => OpenLocalPatchesFor(GetSelectedRow(), expert: true);
+
+    private void OpenLocalPatchesFor(GameRow? row, bool expert = false)
     {
-        if (GetSelectedRow() is not { } row) return;
+        if (row == null) return;
         try
         {
             using var dialog = BuildPatchDialog(row.GameId, VgcSettingsStore.ResolveDatabasePath(),
                 summary => _localAuditSummaries[row.GameId] = summary);
             dialog.ShowDialog(this);
-            UpdateDetailsPanel();
+            if (expert) UpdateDetailsPanel();
+            else RefreshPreview();
         }
         catch (Exception error) { MessageBox.Show(this, error.Message, "本地差异与补丁"); }
     }

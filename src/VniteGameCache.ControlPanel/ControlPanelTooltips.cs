@@ -9,7 +9,7 @@ internal sealed class ControlPanelTooltips : IDisposable
 
     internal ToolTip Tips { get; } = new()
     {
-        ShowAlways = true, InitialDelay = 400, ReshowDelay = 150, AutoPopDelay = 12000
+        IsBalloon = true, ShowAlways = true, InitialDelay = 250, ReshowDelay = 100, AutoPopDelay = 12000
     };
 
     private readonly Form _window;
@@ -17,14 +17,27 @@ internal sealed class ControlPanelTooltips : IDisposable
     private Control? _target;
     private long _since;
     private bool _shown;
+    private readonly Action<string?, string?>? _onHoverChanged;
+    private readonly Dictionary<Control, string> _names = [];
+    private object? _owner;
 
     // Named controls have changing content. Buttons and menus share the same action vocabulary.
     internal ControlPanelTooltips(Form window, params (Control Control, string Key)[] named)
+        : this(window, null, named) { }
+
+    internal ControlPanelTooltips(Form window, Action<string?, string?>? onHoverChanged,
+        params (Control Control, string Key)[] named)
     {
         _window = window;
+        _onHoverChanged = onHoverChanged;
         Windows.Add(window, this);
+        foreach (var (control, key) in named) _names[control] = key;
         Bind(window);
-        foreach (var (control, key) in named) Tips.SetToolTip(control, Describe(key));
+        Tips.Popup += (_, e) =>
+        {
+            var control = e.AssociatedControl == window ? _target : e.AssociatedControl;
+            if (control != null) Tips.ToolTipTitle = ShortName(NameOf(control));
+        };
         _hover.Tick += (_, _) => CheckHover(_window.PointToClient(Cursor.Position), Environment.TickCount64);
         window.FormClosed += Release;
         window.Disposed += Release;
@@ -32,15 +45,19 @@ internal sealed class ControlPanelTooltips : IDisposable
 
     private void Bind(Control control)
     {
-        if (control is ButtonBase)
+        if (control is ButtonBase || _names.ContainsKey(control))
         {
             SetCaption(control, EventArgs.Empty);
-            control.TextChanged += SetCaption;
+            if (control is ButtonBase) control.TextChanged += SetCaption;
+            control.MouseEnter += EnterControl;
+            control.MouseLeave += LeaveControl;
         }
         if (control is TabControl tabs)
         {
             tabs.ShowToolTips = true;
-            foreach (TabPage page in tabs.TabPages) page.ToolTipText = Describe(page.Text);
+            foreach (TabPage page in tabs.TabPages) page.ToolTipText = Sentence(Describe(page.Text));
+            tabs.MouseMove += TrackTab;
+            tabs.MouseLeave += LeaveControl;
         }
         // A disabled child routes mouse movement to its nearest enabled ancestor.
         if (control.HasChildren) control.MouseMove += TrackDisabledChild;
@@ -49,8 +66,56 @@ internal sealed class ControlPanelTooltips : IDisposable
 
     private void SetCaption(object? sender, EventArgs args)
     {
-        if (sender is Control control && Describe(control.Text) is { Length: > 0 } text)
-            Tips.SetToolTip(control, text);
+        if (sender is not Control control) return;
+        Tips.SetToolTip(control, Sentence(Describe(NameOf(control))));
+        if (_owner == control) Enter(control, NameOf(control));
+    }
+
+    private string NameOf(Control control) => _names.GetValueOrDefault(control, control.Text);
+
+    internal static string ShortName(string label) =>
+        Regex.Replace(label.Split('\n')[0].Trim(), @"[（(]\d+\s*个?[）)]|，\d+ 个(?=）)|[▾▼▶→]", "").Trim();
+
+    private static string Sentence(string text)
+    {
+        var end = text.IndexOf('。');
+        return end >= 0 ? text[..(end + 1)] : text;
+    }
+
+    private void Enter(object owner, string name)
+    {
+        _owner = owner;
+        var title = ShortName(name);
+        Tips.ToolTipTitle = title;
+        _onHoverChanged?.Invoke(title, Describe(name));
+    }
+
+    private void Leave(object? owner)
+    {
+        if (owner == null || owner != _owner) return;
+        _owner = null;
+        _onHoverChanged?.Invoke(null, null);
+    }
+
+    private void EnterControl(object? sender, EventArgs args)
+    {
+        if (sender is not Control control) return;
+        ResetHover();
+        Enter(control, NameOf(control));
+    }
+
+    private void LeaveControl(object? sender, EventArgs args) => Leave(sender);
+
+    private void TrackTab(object? sender, MouseEventArgs args)
+    {
+        if (sender is not TabControl tabs) return;
+        for (var i = 0; i < tabs.TabCount; i++)
+            if (tabs.GetTabRect(i).Contains(args.Location))
+            {
+                Enter(tabs, tabs.TabPages[i].Text);
+                return;
+            }
+        Leave(tabs);
     }
 
     internal static Control? DisabledAt(Control parent, Point location)
@@ -72,6 +137,7 @@ internal sealed class ControlPanelTooltips : IDisposable
         ResetHover();
         if (next is null || string.IsNullOrEmpty(Tips.GetToolTip(next))) return;
         _target = next;
+        Enter(next, NameOf(next));
         _since = Environment.TickCount64;
         _hover.Start();
     }
@@ -93,6 +159,7 @@ internal sealed class ControlPanelTooltips : IDisposable
         _hover.Stop();
         if (_shown && _window.IsHandleCreated) Tips.Hide(_window);
         _shown = false;
+        Leave(_target);
         _target = null;
     }
 
@@ -112,32 +179,66 @@ internal sealed class ControlPanelTooltips : IDisposable
     private void Unbind(Control control)
     {
         if (control is ButtonBase) control.TextChanged -= SetCaption;
+        control.MouseEnter -= EnterControl;
+        control.MouseLeave -= LeaveControl;
+        control.MouseMove -= TrackTab;
         control.MouseMove -= TrackDisabledChild;
         foreach (Control child in control.Controls) Unbind(child);
     }
 
-    internal static void BindMenu(ToolStrip menu)
+    internal void BindMenu(ToolStrip menu)
     {
+        // ToolStrip owns its native tip. Only the status line follows menu hover.
         menu.ShowItemToolTips = true;
         foreach (ToolStripItem item in menu.Items) BindItem(item);
         menu.ItemAdded += (_, args) => BindItem(args.Item);
+        menu.ItemRemoved += (_, args) => Leave(args.Item);
+        if (menu is ToolStripDropDown popup)
+            popup.Closed += (_, _) =>
+            {
+                if (_owner is not ToolStripMenuItem item) return;
+                for (ToolStrip? parent = item.Owner; parent is ToolStripDropDown drop; parent = drop.OwnerItem?.Owner)
+                    if (drop == popup) { Leave(item); break; }
+            };
     }
 
-    private static void BindItem(ToolStripItem? item)
+    private void BindItem(ToolStripItem? item)
     {
         if (item is not ToolStripMenuItem action) return;
         action.AutoToolTip = false;
-        action.ToolTipText = Describe(action.Text ?? "");
-        if (action.HasDropDownItems) BindMenu(action.DropDown);
+        void Refresh() => action.ToolTipText = Sentence(Describe(action.Text ?? ""));
+        Refresh();
+        action.TextChanged += (_, _) =>
+        {
+            Refresh();
+            if (_owner == action) Enter(action, action.Text ?? "");
+        };
+        action.MouseEnter += (_, _) =>
+        {
+            ResetHover();
+            Enter(action, action.Text ?? "");
+        };
+        action.MouseLeave += (_, _) => Leave(action);
+        BindMenu(action.DropDown);
     }
 
     internal static string Describe(string label)
     {
         var key = label.Split('\n')[0].Trim();
+        if (key.StartsWith("今晚玩 (", StringComparison.Ordinal)) key = "今晚玩";
         if (key.StartsWith("批量", StringComparison.Ordinal))
             key = Regex.Replace(Regex.Replace(key, @"（\d+ 个）$", ""), @"，\d+ 个）$", "）");
         return key switch
         {
+            "已缓存与独立游戏" => "查看本地列表，双击或按 Enter 确认启动，右键打开全部操作。仅选择不会访问 NAS。",
+            "今晚玩" => "查看预缓存队列。加入时只更新本机偏好，启动预缓存可能访问 NAS。",
+            "+ 添加游戏 ▾" => "登记目录或压缩包。选择网络来源时可能访问 NAS。",
+            "隐藏预览" or "显示预览" => "切换本地预览并保存偏好，也可按 Alt+P。不探测 NAS 或改动存档。",
+            "更多操作 ▾" => "打开存档、补丁、路由和移动端工具。写入前请核对目标和备份。",
+            "存档时间线" => "查看本地存档配置和快照。恢复会写入存档，请先备份。",
+            "本地补丁" => "查看本地差异和补丁归档。还原前需要核验，不用于存档恢复。",
+            "打开缓存目录" or "打开本地缓存目录" => "只打开已验证的本机固定盘缓存目录。不会回退到 NAS，手动修改前请备份。",
+            "游戏预览" => "只读本地封面、缓存图标和限量摘要。不会访问 NAS，补丁匹配仍需核验。",
             "？使用说明" => "查看常用操作、备份和回滚条件。也可按 F1 打开。",
             "切换到专家视图" => "打开完整游戏列表、批量操作、修复和诊断页。",
             "切换到玩家视图" => "回到已缓存游戏和今晚玩队列。",
@@ -146,11 +247,11 @@ internal sealed class ControlPanelTooltips : IDisposable
             "缓存盘" => "显示缓存所在固定磁盘的总使用比例，包含其他程序占用。",
             "一键释放空间" => "先预览再确认，按近期使用情况清理可释放缓存。自动跳过固定项和识别到的保护资产。",
             "玩家搜索" => "按名称、状态、固定情况或策略筛选左侧列表。",
-            "玩家列表" => "选择要启动或管理的游戏，包含独立游戏。",
+            "玩家列表" => "方向键切换本地预览，双击或按 Enter 确认启动，右键管理游戏。选择不访问 NAS，启动按策略读取源。",
             "开始游戏" or "启动" => "按当前模式和策略启动所选游戏。缓存未就绪时可能读取 NAS。",
             "停止游戏" => "请求停止受支持的运行会话。请先在游戏内保存进度。",
             "固定保留 ▾" => "为所选缓存设置自动清理豁免期限。重要存档仍需单独备份。",
-            "启动策略 ▾" => "选择离线、智能或严格校验，也可调整全局默认值。",
+            "启动策略 ▾" => "选择离线、智能或严格校验，也可调整全局默认值。离线只用缓存，严格校验可能访问 NAS。",
             "存档雷达与时间线" => "扫描已有存档，确认目录后可建立快照或恢复历史进度。",
             "薄壳切换" or "薄壳路由管理 (117 KiB v2)" or "打开薄壳路由管理…" => "管理已接管 Vnite 游戏的启动入口。切换前先停止游戏，回滚依赖首次快照。",
             "发送到 ZScripter" => "预览可导出的游戏和资产，按需打包给移动端。存档需另行选择。",
@@ -161,7 +262,7 @@ internal sealed class ControlPanelTooltips : IDisposable
             "添加压缩包" or "导入压缩包" => "从压缩包导入游戏，准备缓存时需读取源包。网络路径可能唤醒 NAS。",
             "今晚选择" => "输入名称或选择已接管、独立游戏，再加入今晚玩。",
             "今晚列表" => "查看预缓存顺序，选中条目后可移出队列。",
-            "加入今晚玩" => "把所选游戏加入待缓存队列，稍后再开始复制。",
+            "加入今晚玩" => "把所选游戏加入待缓存队列，稍后再开始复制。加入只写本机偏好，不读取 NAS。",
             "移除" => "从今晚玩移除所选条目，保留现有缓存。",
             "开始预缓存" => "依次准备队列中的游戏，读取源文件时可能唤醒 NAS。",
             "取消预缓存" => "请求停止预缓存，等待任务收尾。已完成的缓存会保留。",
@@ -239,7 +340,7 @@ internal sealed class ControlPanelTooltips : IDisposable
             "打开选中游戏 MTool 模板" => "定位所选游戏的 MTool 启动模板，修改前请备份。",
             "打开选中游戏 MTool EXE" => "定位所选游戏的 MTool 程序，核对启动路径。",
             "同步存档" => "将所选文件夹导入存档目录，先核对目标和备份。选择网络路径可能唤醒 NAS。",
-            "本地差异与补丁" => "对照本地清单检查改动，可将识别的补丁备份到保险箱。",
+            "本地差异与补丁" => "对照本地清单检查改动，可将识别的补丁备份到保险箱。还原会写入本地缓存，存档请用存档雷达。",
             "清理建议" => "查看空间和候选缓存，确认清理前核对固定项和存档。",
             "检查可还原性" => "检查是否有可用的原始启动信息，缺失时需手动处理。",
             "预览还原计划" => "列出可安全还原和需人工确认的入口，暂不应用。",
