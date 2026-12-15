@@ -35,6 +35,8 @@ public static class SaveRadar
     private static string StatePath(string gameId, string kind) =>
         Path.Combine(LocalRoot, "save-radar", $"{Guid.Parse(gameId):D}.{kind}.json");
 
+    public static string TimelineMetaPath(string profileId) => SaveTimelineMeta.PathIn(SnapshotRoot(profileId));
+
     public static string SnapshotRoot(string profileId) => Path.Combine(LocalRoot, "save-radar", "snapshots",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(profileId))));
 
@@ -303,8 +305,9 @@ public static class SaveRadar
         }
         CheckTime();
         Directory.CreateDirectory(root);
-        var previous = new DirectoryInfo(root).EnumerateFiles("auto-*.zip").Take(101).ToArray();
-        if (previous.Length > 100 || previous.Any(file => (file.Attributes & FileAttributes.ReparsePoint) != 0))
+        using var lease = SaveTimelineMeta.Acquire(root);
+        var previous = new DirectoryInfo(root).EnumerateFiles("auto-*.zip").Take(201).ToArray();
+        if (previous.Length > 200 || previous.Any(file => (file.Attributes & FileAttributes.ReparsePoint) != 0))
             throw new IOException("save_snapshot_retention_limit");
         var ordered = previous.Where(file => IsOwnedSnapshot(file.Name)).OrderByDescending(file => file.Name, StringComparer.Ordinal).ToArray();
         var fingerprint = Convert.ToHexString(hash.GetHashAndReset());
@@ -340,7 +343,10 @@ public static class SaveRadar
 
         void Prune(int retainedPrevious)
         {
-            foreach (var file in ordered.Skip(retainedPrevious))
+            Dictionary<string, SaveTimelineMeta.Entry> entries;
+            try { entries = SaveTimelineMeta.Read(root); }
+            catch (IOException) { return; }
+            foreach (var file in ordered.Where(f => entries.GetValueOrDefault(f.Name)?.Pinned != true).Skip(retainedPrevious))
             {
                 CheckTime();
                 file.Delete();

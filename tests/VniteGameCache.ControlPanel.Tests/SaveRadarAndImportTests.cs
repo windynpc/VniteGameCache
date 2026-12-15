@@ -123,14 +123,26 @@ public sealed class SaveRadarAndImportTests
                     Assert.True(layout.Enabled);
                 }
                 WaitForIdle();
-                Assert.True(controls.OfType<CheckBox>().Single().Checked);
+                Assert.True(controls.OfType<CheckBox>().Single(c => c.Text.Contains("自动快照")).Checked);
+                var filter = controls.OfType<CheckBox>().Single(c => c.Text == "只看已固定");
+                Assert.False(filter.Checked);
                 Assert.Equal(7, controls.OfType<NumericUpDown>().Single().Value);
                 controls.OfType<Button>().Single(b => b.Text == "扫描已有存档").PerformClick();
                 WaitForIdle();
                 Assert.Contains(save, ((ListBox)layout.GetControlFromPosition(0, 1)!).Text);
                 controls.OfType<Button>().Single(b => b.Text == "立即手动快照").PerformClick();
                 WaitForIdle();
-                Assert.Contains("手动", ((ListBox)layout.GetControlFromPosition(0, 5)!).Text);
+                var history = (ListBox)layout.GetControlFromPosition(0, 5)!;
+                Assert.Contains("手动", history.Text);
+                var toggle = controls.OfType<Button>().Single(b => b.Text == "固定 / 取消固定");
+                toggle.PerformClick();
+                WaitForIdle();
+                filter.Checked = true;
+                WaitForIdle();
+                Assert.Contains("★", history.Text);
+                toggle.PerformClick();
+                WaitForIdle();
+                Assert.Empty(history.Items);
                 dialog.Close();
             }
             catch (Exception error) { failure = error; }

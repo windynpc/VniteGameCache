@@ -204,6 +204,13 @@ public sealed class SaveRadarWorkerTests : IDisposable
         Assert.Equal(original, File.ReadAllBytes(dbPath));
         Assert.Equal(files, Directory.GetFiles(_root).Order().ToArray());
         Assert.Equal(existing, Directory.GetFiles(dataRoot, "*", SearchOption.AllDirectories).Order().ToArray());
+        string[] edit = ["save-timeline-meta", "--profile-id", profile.SaveProfileId, "--snapshot", archive];
+        await Command(dataRoot, dbPath, 10, [.. edit, "--pin", "--unpin"]);
+        await Command(dataRoot, dbPath, 10, [.. edit, "--note", "x", "--clear-note"]);
+        await Command(dataRoot, dbPath, 10, edit);
+        await Command(dataRoot, dbPath, 0, [.. edit, "--note", "checkpoint", "--pin"]);
+        Assert.Contains("checkpoint", await Command(dataRoot, dbPath, 0, "save-timeline", "--profile-id", profile.SaveProfileId));
+        await Command(dataRoot, dbPath, 0, [.. edit, "--clear-note", "--unpin"]);
         var slot = Path.Combine(saveDir, "slot1.sav");
         File.WriteAllText(slot, "changed");
         string[] restore = ["save-restore-snapshot", "--profile-id", profile.SaveProfileId, "--snapshot", archive];

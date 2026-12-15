@@ -7,7 +7,7 @@ namespace VniteGameCache.Caching;
 
 public sealed record SaveChange(string Name, string Kind, long? BeforeBytes, long? AfterBytes);
 public sealed record SavePoint(DateTimeOffset CreatedUtc, string Source, int FileCount, long TotalBytes,
-    string Fingerprint, string ArchivePath, IReadOnlyList<SaveChange> Changes);
+    string Fingerprint, string ArchivePath, IReadOnlyList<SaveChange> Changes, string? Note = null, bool IsPinned = false);
 
 public sealed class SaveTimeline(SqliteConnectionFactory factory)
 {
@@ -18,15 +18,41 @@ public sealed class SaveTimeline(SqliteConnectionFactory factory)
         public long Bytes => Files.Values.Sum(f => f.Size);
     }
 
-    public IReadOnlyList<SavePoint> List(string profileId)
+    public void Update(string profileId, string archivePath, string? note = null, bool? pinned = null)
+    {
+        if (note == null && pinned == null) throw new ArgumentException("请选择备注或固定操作。");
+        note = note?.Trim();
+        if (note?.Length > 120) throw new ArgumentException("备注最多 120 个字符。");
+        var root = SaveRadar.SnapshotRoot(profileId);
+        using var lease = SaveTimelineMeta.Acquire(root);
+        var profile = new SaveProfileRepository(factory).GetById(profileId) ?? throw new IOException("save_profile_not_found");
+        var record = Resolve(profile, archivePath);
+        Inspect(archivePath, record);
+        var entries = SaveTimelineMeta.Read(root);
+        var key = Path.GetFileName(archivePath);
+        var old = entries.GetValueOrDefault(key);
+        var text = note == null ? old?.Note : note.Length == 0 ? null : note;
+        var pin = pinned ?? old?.Pinned ?? false;
+        if (text == null && !pin) entries.Remove(key);
+        else entries[key] = new(text, pin, DateTimeOffset.UtcNow);
+        SaveTimelineMeta.Write(root, entries);
+    }
+
+    public IReadOnlyList<SavePoint> List(string profileId) => List(profileId, out _);
+
+    public IReadOnlyList<SavePoint> List(string profileId, out string? warning)
     {
         var profile = new SaveProfileRepository(factory).GetById(profileId) ?? throw new IOException("save_profile_not_found");
         var root = SaveRadar.SnapshotRoot(profileId);
+        warning = null;
+        Dictionary<string, SaveTimelineMeta.Entry>? entries = null;
+        try { entries = SaveTimelineMeta.Read(root); }
+        catch (IOException) { warning = "无法读取时间线备注和固定信息，已暂停自动清理和编辑。"; }
         var archives = new List<(DateTimeOffset Time, string Path, SaveBackupRecord? Backup)>();
         SaveRadar.EnsureLocalUnlinked(root);
         if (Directory.Exists(root))
         {
-            foreach (var path in Directory.EnumerateFiles(root, "auto-*.zip").Take(101))
+            foreach (var path in Directory.EnumerateFiles(root, "auto-*.zip").Take(201))
             {
                 var name = Path.GetFileName(path);
                 if (SaveRadar.IsOwnedSnapshot(name) && long.TryParse(name.AsSpan(5, 19), out var ticks) &&
@@ -46,8 +72,9 @@ public sealed class SaveTimeline(SqliteConnectionFactory factory)
                 CheckOwnership(profile, item.Path, item.Backup);
                 var current = Inspect(item.Path, item.Backup);
                 var changes = older == null ? [] : Diff(older, current);
+                var meta = entries?.GetValueOrDefault(Path.GetFileName(item.Path));
                 points.Add(new(item.Time, item.Backup?.BackupType.ToString() ?? "Auto", current.Files.Count,
-                    current.Bytes, current.Hash[..12], item.Path, changes));
+                    current.Bytes, current.Hash[..12], item.Path, changes, meta?.Note, meta?.Pinned ?? false));
                 older = current;
             }
             catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException

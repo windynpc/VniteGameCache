@@ -11,7 +11,7 @@ public static partial class AgentProgram
     {
         if (args.Length > 0 && args[0] is "cache-diff" or "patch-backup" or "patch-restore")
             return await PatchCliAsync(args);
-        if (args.Length > 0 && args[0] is "save-scan-existing" or "save-timeline" or "save-restore-snapshot")
+        if (args.Length > 0 && args[0] is "save-scan-existing" or "save-timeline" or "save-timeline-meta" or "save-restore-snapshot")
             return await SaveTimelineCliAsync(args);
         if (args is ["upgrade-backup", var destination])
         {

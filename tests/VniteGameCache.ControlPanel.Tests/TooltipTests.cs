@@ -209,6 +209,27 @@ public sealed class TooltipTests
         Assert.Null(ControlPanelTooltips.For(dialog));
     });
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DisposedRadarIgnoresLateCompletion(bool fail) => Isolated((main, root) =>
+    {
+        using var dialog = new Form();
+        var layout = new Panel();
+        dialog.Controls.Add(layout);
+        var completion = new TaskCompletionSource();
+        var pending = MainForm.RunRadarAction(dialog, layout, () => completion.Task);
+        Assert.False(layout.Enabled);
+        dialog.Dispose();
+        if (fail) completion.SetException(new IOException("fixture"));
+        else completion.SetResult();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (!pending.IsCompleted && watch.ElapsedMilliseconds < 2000) Application.DoEvents();
+        Assert.True(pending.IsCompletedSuccessfully);
+        Assert.True(layout.IsDisposed);
+        Assert.False(layout.Enabled);
+    });
+
     [Fact]
     public void HelpButtonAndF1OpenTheSameScrollableGuide() => Isolated((main, root) =>
     {
@@ -225,7 +246,14 @@ public sealed class TooltipTests
                 timer.Stop();
                 var box = dialog.Controls.OfType<TextBox>().SingleOrDefault();
                 if (box is { Multiline: true, ReadOnly: true, ScrollBars: ScrollBars.Vertical }) text = box.Text;
-                dialog.Close();
+                var escape = new KeyEventArgs(Keys.Escape);
+                typeof(Control).GetMethod("OnKeyDown", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(dialog, [escape]);
+                if (!dialog.KeyPreview || !escape.SuppressKeyPress || dialog.DialogResult != DialogResult.Cancel)
+                {
+                    text = null;
+                    dialog.Close();
+                }
             };
             timer.Start();
             show();

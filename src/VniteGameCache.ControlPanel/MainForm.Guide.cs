@@ -22,6 +22,13 @@ internal sealed partial class MainForm
             Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = guide.BackColor,
             ForeColor = guide.ForeColor, Text = GuideText.ReplaceLineEndings()
         };
+        guide.KeyPreview = true;
+        guide.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Escape) return;
+            e.SuppressKeyPress = true;
+            guide.Close();
+        };
         guide.Controls.Add(content);
         content.Select(0, 0);
         return guide;
@@ -37,7 +44,7 @@ internal sealed partial class MainForm
         退出游戏后打开「薄壳切换」，筛选已接管的 Vnite 游戏，先查状态再勾选切换。需要恢复旧入口时选「批量回滚 Legacy」。只有受支持的运行会话才能用「停止游戏」，请先保存进度。
 
         3   找回已有存档
-        打开「存档雷达与时间线」，扫描已有存档，核对候选目录后确认为 Save Profile。先做一次手动快照，再按需启用退出后自动快照并保存设置。回滚时先退出游戏，选对配置和时间点，恢复会完整替换目标目录。
+        打开「存档雷达与时间线」，扫描已有存档，核对候选目录后确认为 Save Profile。先做一次手动快照，再按需启用退出后自动快照并保存设置。可编辑备注或固定重要快照，已固定快照不占自动保留份数。回滚时先退出游戏，选对配置和时间点，恢复会完整替换目标目录。
 
         4   释放 SSD 空间
         常玩的游戏先设「固定保留」。在专家视图右键打开「本地差异与补丁」，核对并备份补丁，再点玩家视图的「一键释放空间」查看清理预览。同盘隔离不会立即腾出空间。重建缓存后可尝试还原匹配补丁。
@@ -53,6 +60,6 @@ internal sealed partial class MainForm
 
         使用技巧
 
-        顶栏可在玩家和专家视图间切换。悬停查看操作提示，按 F1 重读本页。托盘图标可用时，点窗口关闭按钮会隐藏控制台。要完全退出，请右键托盘图标，选「完全退出」。
+        顶栏可在玩家和专家视图间切换。悬停查看操作提示，按 F1 重读本页，按 Esc 关闭说明。托盘图标可用时，点窗口关闭按钮会隐藏控制台。要完全退出，请右键托盘图标，选「完全退出」。
         """;
 }

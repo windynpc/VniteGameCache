@@ -9,6 +9,7 @@ public static partial class AgentProgram
     {
         try
         {
+            var edit = args[0] == "save-timeline-meta";
             var restore = args[0] == "save-restore-snapshot";
             var scan = args[0] == "save-scan-existing";
             var id = RequireOption(args, scan ? "--game-id" : "--profile-id");
@@ -17,12 +18,50 @@ public static partial class AgentProgram
             var database = ResolveDatabasePath(args);
             if (!File.Exists(database))
             {
-                if (restore) throw new FileNotFoundException("database_missing");
+                if (restore || edit) throw new FileNotFoundException("database_missing");
                 await WriteJsonAsync(Array.Empty<object>());
                 return 0;
             }
             if (scan) await WriteJsonAsync(ReadLocal(database, f => SaveRadar.ScanExisting(f, id)));
-            else if (!restore) await WriteJsonAsync(ReadLocal(database, f => new SaveTimeline(f).List(id)));
+            else if (edit)
+            {
+                var seen = new HashSet<string>();
+                string? note = null;
+                bool? pinned = null;
+                for (int i = 1; i < args.Length; i++)
+                {
+                    var key = args[i];
+                    if (!seen.Add(key)) throw new ArgumentException("重复参数 " + key);
+                    if (key is "--pin" or "--unpin")
+                    {
+                        if (pinned != null) throw new ArgumentException("--pin 与 --unpin 互斥");
+                        pinned = key == "--pin";
+                    }
+                    else if (key == "--clear-note") note = "";
+                    else if (key is "--profile-id" or "--snapshot" or "--db-path" or "--note")
+                    {
+                        if (++i == args.Length || args[i].StartsWith("--", StringComparison.Ordinal))
+                            throw new ArgumentException("缺少参数值 " + key);
+                        if (key == "--note") note = args[i];
+                    }
+                    else throw new ArgumentException("未知参数 " + key);
+                }
+                if (seen.Contains("--note") && seen.Contains("--clear-note"))
+                    throw new ArgumentException("--note 与 --clear-note 互斥");
+                var path = RequireOption(args, "--snapshot");
+                await WriteJsonAsync(ReadLocal(database, f =>
+                {
+                    new SaveTimeline(f).Update(id, path, note, pinned);
+                    return new { Updated = true };
+                }));
+            }
+            else if (!restore)
+            {
+                string? warning = null;
+                var points = ReadLocal(database, f => new SaveTimeline(f).List(id, out warning));
+                if (warning != null) await Console.Error.WriteLineAsync(warning);
+                await WriteJsonAsync(points);
+            }
             else
             {
                 var service = new SaveProfileService(new SqliteConnectionFactory(new DatabaseOptions(database)));
