@@ -665,3 +665,11 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 临时数据目录内以真实 MainForm、模拟会话就绪与退出回调验证 2/2。覆盖等待、运行、切换、折叠、退出、失败、关闭和迟到回调。首次清理遇到预览占用夹具库，两项新增测试改用内存图片后通过。未实测生产游戏进程、真实停止信号或宿主交互，未访问生产库或 NAS。
 - DOTNET_PROCESSOR_COUNT=1，scripts/build-release.ps1 -DotNetPath ./artifacts/v232-serial.ps1 完整通过。Release 与 Playnite net462 各零警告零错误，.NET 串行 445/445（控制面板 73，比上版增 2），npm test、npm run build 通过。
 - 新 ZIP SHA-256 E4CFDAC4EB6076D084B13206627E38288853486944FD24D8204DA2BAF5553FAE，上版保留在 release/previous-34EEF963/。python tests/upgrade-isolation.py 通过，ZIP 76/76、模拟部署 127/127、回滚、在线备份与原生快照通过。薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15 不变。未部署、合并、推送或访问 Notion。
+
+## V2.3.3 本机原子部署与实机验收 · 2026-12-15（待合入审阅）
+
+- 候选 68921cf，ZIP SHA-256 E4CFDAC4EB6076D084B13206627E38288853486944FD24D8204DA2BAF5553FAE。核对无活动游戏会话并退出宿主，开启维护模式。打包版升级脚本以 v233-68921cf 执行 -WhatIf，数据库、运行时指针、控制台、插件、薄壳等见证项哈希及时间戳均未变，无本轮部署清单或备份。随后正式升级通过。
+- ZIP 76/76，独立逐项回读部署清单 127/127。共享运行时 8c263869a62aa9fe79d9018b8a2d51d27a7062187879380800d8304ee30030db，指针 76 字节；现有薄壳 119808 字节，哈希及修改时间均未变。在线备份 SQLite integrity_check=ok、外键错误 0、Schema 6、游戏和绑定各 266、Save Profile 0。试跑前游戏和绑定均与备份逐行一致，试跑后其余 265 个游戏和全部绑定仍一致。
+- 隔离副本先用合成父子进程经真实控制台完成启停：主按钮切换、折叠后右键停止、零进程残留、库恢复 Ready、UserStopped。正式部署后仅从 Vnite 启动唯一既迁 MTool 样本，点「停止游戏」，追踪到的 12 个相关进程全部退出，Vnite 恢复「开始游戏」，SQLite 恢复 Ready，exit_code=NULL、ExternallyStopped，短回执为 SSD 命中、MTool 启动、已停止并恢复 Ready。未操作样本画面或存档。
+- 生产控制台实测两视图切换、玩家双页签和右侧预览、气泡与底栏同步、Alt+P 隐藏/展开、Ctrl+F 聚焦本地搜索。未进行 NAS 抓包或多 DPI 验收，不据此宣称物理零 NAS 访问。未执行迁移、批量动作或存档操作。
+- 已关闭控制台并按字节恢复原视图偏好，退出维护模式，清理临时目录；原宿主保持运行，样本无残留。未改 NAS 原件，未访问 Notion、合并 main 或推送。停在合入审阅点。
