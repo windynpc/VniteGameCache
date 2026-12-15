@@ -619,3 +619,13 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 使用用户目录 .NET 10 SDK。Release 和 Playnite net462 均 0 警告、0 错误。dotnet test VniteGameCache.sln -c Release --no-build -m:1 通过 397，跳过 0。插件 npm test、npm run build 通过。首次 scripts/build-release.ps1 复跑已有 Translation_protection_does_not_follow_linked_working_directory 失败，原因未确认。仅本次进程设 DOTNET_PROCESSOR_COUNT=1 后原脚本完整通过，397 项全绿。
 - python tests/upgrade-isolation.py 通过，ZIP 76/76，模拟部署 127/127，回滚、在线备份和原生快照通过。包内及隔离薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15，与基线一致。沿用发布版本，release/VniteGameCache-v0.2.10-beta.1-win-x64.zip 的 SHA-256 为 49675FB44C1AB4D0717108A3E5BD8C3D625646B1827D3EF125FFC446331761A2。原 ZIP 和摘要留在 artifacts/before-ui231-bb48041/。
 - 按提交新增差异静态检查路径、标识、凭据及标题字段，未读取生产标题比对。未访问生产库、NAS 或 Notion，未部署、合并或推送。下一步独立复核，重点检查真实悬停、快捷键和文案边界。
+
+## 2026-12-15 · V2.3.2 备注固定与逐项备份（待独立复核）
+
+- 从干净的 feat/v2.3.2-timeline-pin-patch-select @ 6750b62 继续，保留 V2.3.1 两个提交。main 仍为 bb48041。
+- 84c665a · 快照与元数据写入共用按 Profile 快照目录区分的跨进程互斥句柄。备注和固定信息保存在本地 timeline-meta.json（schema_version 1）。损坏、锁定或链接异常时保留可验证行并告警，拒绝编辑，创建和去重均跳过裁剪。仅未固定的自动快照参与保留份数计算。控制台支持星标、筛选和编辑，Agent 支持 save-timeline-meta。补充雷达窗体释放防护和指南 Esc 关闭，保留 F1。
+- 48cacaf · 本地差异改为逐行勾选，默认选择可核验的补丁和 Mod，支持其他新增文件和译文。patch-backup 可重复传 --file。保险箱持锁复扫，任一项不合格即拒绝整批。无选择参数的旧接口保持原行为，恢复沿用原有指纹、目标校验、事前备份和回滚。
+- Release 解决方案和 Playnite net462 构建均 0 警告、0 错误。dotnet test VniteGameCache.sln -c Release --no-build -m:1 通过 418，跳过 0，相对 397 新增 21 项。覆盖元数据异常、固定与去重、混选还原、拒绝非法项、真实 Agent 子进程、隔离窗体勾选和星标筛选、释放后成功与异常回调及指南按键事件。插件 npm test 和 npm run build 通过。
+- 初期误判沙箱构建停滞，重叠构建触发文件占用 MSB3026 和 CS2012，结束后串行重建通过。发布脚本首次并发测试出现两处等待超时，Translation_protection_does_not_follow_linked_working_directory 等待 5 秒、RadarDialogLoadsOptionsScansAndSnapshots 等待 35 秒。未调阈值或跳过用例。设置进程级 DOTNET_PROCESSOR_COUNT=1，通过 scripts/build-release.ps1 -DotNetPath ./artifacts/v232-serial.ps1 仅给 test 追加 -m:1，原脚本完整通过 418 项。并发超时根因未确定。
+- python tests/upgrade-isolation.py 通过，ZIP 76/76、隔离部署 127/127，回滚、升级、在线备份和原生快照均通过。薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15。沿用 release/VniteGameCache-v0.2.10-beta.1-win-x64.zip，SHA-256 23C40A66E65C3019CAC89E7E5AFADB6F03DFE502123AFD9334154F367C9F97B1。上一版 ZIP 和摘要保留在 artifacts/before-v232-6750b62/。
+- 逐提交静态扫描新增差异，路径和名称命中来自临时测试夹具。未读取生产标题或资料。未访问生产库、NAS 原件或 Notion，未部署、合并或推送。Schema 6、无守护进程、薄壳、插件和 Playnite 源码保持不变。下一步独立复核，重点检查多进程竞争、真实鼠标键盘与备注弹窗交互、不同 DPI 观感和宿主联动，本轮未做这些实机验证。
