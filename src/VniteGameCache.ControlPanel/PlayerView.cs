@@ -139,12 +139,13 @@ internal sealed partial class MainForm
 
     private Control CreatePlayerView()
     {
-        var player = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5, Padding = new Padding(14) };
+        var player = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6, Padding = new Padding(14) };
         player.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         player.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         player.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        player.RowStyles.Add(new RowStyle(SizeType.Absolute, 164));
         player.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         player.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -165,6 +166,10 @@ internal sealed partial class MainForm
         searchHeader.Controls.Add(_playerSearchBox);
         player.Controls.Add(searchHeader, 0, 2);
         player.SetColumnSpan(searchHeader, 2);
+
+        BindPreview();
+        player.Controls.Add(_preview, 0, 3);
+        player.SetColumnSpan(_preview, 2);
 
         var cachedActions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         GameRow? Selected() => (_cachedGames.SelectedItem as CachedPlayerGame)?.Row;
@@ -227,9 +232,9 @@ internal sealed partial class MainForm
         queueFooter.Controls.Add(_tonightProgress, 0, 1);
         queueFooter.Controls.Add(queueActions, 0, 2);
 
-        player.Controls.Add(PlayerList("已缓存与独立游戏", _cachedGames, cachedActions), 0, 3);
-        player.Controls.Add(PlayerList("今晚玩", _tonightGames, queueFooter), 1, 3);
-        player.Controls.Add(_playerStatus, 0, 4);
+        player.Controls.Add(PlayerList("已缓存与独立游戏", _cachedGames, cachedActions), 0, 4);
+        player.Controls.Add(PlayerList("今晚玩", _tonightGames, queueFooter), 1, 4);
+        player.Controls.Add(_playerStatus, 0, 5);
         player.SetColumnSpan(_playerStatus, 2);
         return player;
     }
@@ -371,6 +376,7 @@ internal sealed partial class MainForm
         foreach (var row in visible) _cachedGames.Items.Add(new CachedPlayerGame(row));
         var index = Array.FindIndex(visible, row => row.GameId == selected);
         if (visible.Length > 0) _cachedGames.SelectedIndex = Math.Max(0, index);
+        else ShowPreview(null);
     }
 
     private void RefreshSsdSpace()

@@ -116,7 +116,8 @@ internal sealed partial class MainForm
         string LaunchPolicy = "智能",
         string PinStatus = "",
         [property: System.ComponentModel.Browsable(false)] GameLaunchModeOverride ModeOverride = GameLaunchModeOverride.Inherit,
-        [property: System.ComponentModel.Browsable(false)] bool? ArchiveAvailable = null);
+        [property: System.ComponentModel.Browsable(false)] bool? ArchiveAvailable = null,
+        [property: System.ComponentModel.Browsable(false)] string PreviewExecutable = "");
 
     internal sealed record AdoptDiagnostics(
         string Status,

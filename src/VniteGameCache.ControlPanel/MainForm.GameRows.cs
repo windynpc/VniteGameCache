@@ -145,7 +145,7 @@ internal sealed partial class MainForm
                     FormatEffectiveLaunchPolicyBadge(game.LaunchPolicy, globalDefaultLaunchPolicy),
                     activePinExpirations is null ? "固定记录不可读" : PinRetentionStore.GetStatus(game, pinNow, activePinExpirations).DisplayLabel,
                     game.LaunchModeOverride,
-                    archive is not null && probeSources ? sourceExists : null);
+                    archive is not null && probeSources ? sourceExists : null, game.ExecutableRelativePath ?? "");
             })
             .ToList();
 
