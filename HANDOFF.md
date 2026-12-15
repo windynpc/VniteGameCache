@@ -658,3 +658,10 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 沿用项目发布版本。旧 ZIP 和校验文件保留于 `release/previous-23C40A66/`，旧包哈希复核一致。新 `release/VniteGameCache-v0.2.10-beta.1-win-x64.zip` SHA-256 为 `34EEF96377FB1630365A27F7417AEDB1ABCFF2935AE1167CA92F1D31F56426B1`。
 - `python tests/upgrade-isolation.py` 通过，ZIP 76/76、隔离部署 127/127，回滚、升级、在线备份和原生快照通过。隔离夹具四处薄壳均为 119808 字节，SHA-256 均为 `5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15`。
 - 零 NAS 证据为隔离玩家列表选择、路径探测记录及模拟拒绝测试。无真实远程盘、NAS 抓包、并发换链、生产游戏启动或停止、真实存档写回、Vnite/Playnite 宿主、多 DPI 和深浅主题人工视觉验收。未访问生产库和 NAS，未部署、合并、推送或访问 Notion。下一步仅待独立复核。
+
+## V2.3.3 玩家停止入口修复 · 2026-12-15，待审阅
+
+- 从 2ec0014 增量修复，代码 98073da。按游戏 ID 跟踪 Wrapper 等待、会话可停及退出。等待时阻止重复启动，发现会话后主按钮和右键同步可停，折叠仍可用右键。复用原停止确认与会话校验，仅正常退出后执行原有全量刷新。关闭窗体取消观察，不终止游戏。
+- 临时数据目录内以真实 MainForm、模拟会话就绪与退出回调验证 2/2。覆盖等待、运行、切换、折叠、退出、失败、关闭和迟到回调。首次清理遇到预览占用夹具库，两项新增测试改用内存图片后通过。未实测生产游戏进程、真实停止信号或宿主交互，未访问生产库或 NAS。
+- DOTNET_PROCESSOR_COUNT=1，scripts/build-release.ps1 -DotNetPath ./artifacts/v232-serial.ps1 完整通过。Release 与 Playnite net462 各零警告零错误，.NET 串行 445/445（控制面板 73，比上版增 2），npm test、npm run build 通过。
+- 新 ZIP SHA-256 E4CFDAC4EB6076D084B13206627E38288853486944FD24D8204DA2BAF5553FAE，上版保留在 release/previous-34EEF963/。python tests/upgrade-isolation.py 通过，ZIP 76/76、模拟部署 127/127、回滚、在线备份与原生快照通过。薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15 不变。未部署、合并、推送或访问 Notion。
