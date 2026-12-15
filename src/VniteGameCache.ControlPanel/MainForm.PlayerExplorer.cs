@@ -154,22 +154,39 @@ internal sealed partial class MainForm
         ? _tonightGames.SelectedItem is PlayerQueueItem item ? _allRows.FirstOrDefault(row => row.GameId == item.Id) : null
         : (_cachedGames.SelectedItem as CachedPlayerGame)?.Row;
 
-    private static bool Running(GameRow? row) =>
-        row?.CacheStatus == "运行中" || row?.LaunchExitStatus == SessionExitStatus.Running;
+    private bool Running(GameRow? row) => row != null &&
+        (_launches.TryGetValue(row.GameId, out var launch) ? launch.CanStop :
+            row.CacheStatus == "运行中" || row.LaunchExitStatus == SessionExitStatus.Running);
+
+    private bool CanStart(GameRow row) => !_launches.ContainsKey(row.GameId) && !Running(row);
 
     private void StartSelected()
     {
-        if (!_playerBusy && PlayerSelection() is { } row && !Running(row) && !string.IsNullOrWhiteSpace(row.GameId))
+        if (!_playerBusy && PlayerSelection() is { } row && CanStart(row) && !string.IsNullOrWhiteSpace(row.GameId))
             LaunchGameForRow(row);
     }
 
     private void UpdatePlayerActions()
     {
         var row = PlayerSelection();
+        if (_playerStatus.Text == _launchStatusText) _playerStatus.Text = "";
+        _launchStatusText = null;
+        if (!_playerBusy && row != null && _launches.TryGetValue(row.GameId, out var launch))
+            _playerStatus.Text = _launchStatusText = launch.Status;
         _play.Text = Running(row) ? "停止游戏" : "开始游戏";
         foreach (var panel in new[] { _preview.Actions, _preview.Links })
             foreach (Button action in panel.Controls)
                 action.Enabled = !_playerBusy && !string.IsNullOrWhiteSpace(row?.GameId) && AllowsAction(action.Text);
+        if (row != null && !Running(row) && !CanStart(row)) _play.Enabled = false;
+        if (_playerListMenu.Visible && _playerListMenu.Items.Count >= 2)
+        {
+            if (row == null || _playerListMenu.Tag as string != row.GameId) _playerListMenu.Close();
+            else
+            {
+                _playerListMenu.Items[0].Enabled = !_playerBusy && CanStart(row);
+                _playerListMenu.Items[1].Enabled = !_playerBusy && Running(row);
+            }
+        }
     }
 
     private static void Below(ContextMenuStrip menu, Control anchor) => menu.Show(anchor, new Point(0, anchor.Height));
@@ -177,13 +194,14 @@ internal sealed partial class MainForm
     internal void BuildPlayerListMenu(GameRow? row)
     {
         var items = _playerListMenu.Items;
+        _playerListMenu.Tag = row?.GameId;
         items.Clear();
         if (row == null || string.IsNullOrWhiteSpace(row.GameId))
         {
             items.Add("请先选择一款游戏").Enabled = false;
             return;
         }
-        items.Add("开始游戏", null, (_, _) => StartSelected()).Enabled = !Running(row);
+        items.Add("开始游戏", null, (_, _) => StartSelected()).Enabled = CanStart(row);
         items.Add("停止游戏", null, (_, _) => StopCurrentSession(row)).Enabled = Running(row);
         var pin = new ToolStripMenuItem("固定保留 ▾");
         var policy = new ToolStripMenuItem("启动策略 ▾");

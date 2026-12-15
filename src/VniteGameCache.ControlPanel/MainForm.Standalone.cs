@@ -18,29 +18,80 @@ internal sealed partial class MainForm
     private static GameSessions Sessions() =>
         new(new SqliteConnectionFactory(new DatabaseOptions(VgcSettingsStore.ResolveDatabasePath())));
 
-    private async void ObserveStandaloneLaunch(string id)
+    private sealed class PlayerLaunch
     {
+        internal bool CanStop;
+        internal string Status = "正在启动…";
+    }
+
+    private readonly Dictionary<string, PlayerLaunch> _launches = new(StringComparer.OrdinalIgnoreCase);
+    private string? _launchStatusText;
+
+    internal async Task TrackLaunchAsync(string id, Func<Action<string>, CancellationToken, Task<string>> observe)
+    {
+        var launch = new PlayerLaunch();
+        if (IsDisposed || Disposing || !_launches.TryAdd(id, launch)) return;
+        using var lifetime = new CancellationTokenSource();
+        void Closed(object? sender, EventArgs args) => lifetime.Cancel();
+        Disposed += Closed;
+        string? result = null;
         try
         {
-            var service = Sessions();
-            using var process = service.LaunchGame(id);
-            _playerStatus.Text = "正在启动…";
-            var exited = process.WaitForExitAsync();
-            while (!exited.IsCompleted && !IsDisposed && !Disposing)
+            UpdatePlayerActions();
+            result = await observe(status =>
             {
-                await Task.WhenAny(exited, Task.Delay(800));
-                if (!exited.IsCompleted && !IsDisposed && !Disposing && service.GetSessionStatus(id) != null)
-                {
-                    _playerStatus.Text = service.GetLaunchReceipt(id)?.Line ?? "游戏运行中";
-                    break;
-                }
-            }
-            await exited;
-            if (IsDisposed || Disposing) return;
-            LoadStatus();
-            _playerStatus.Text = service.GetLaunchReceipt(id)?.Line ?? $"Wrapper 退出码 {process.ExitCode}";
+                if (IsDisposed || Disposing || _launches.GetValueOrDefault(id) != launch) return;
+                launch.CanStop = true;
+                launch.Status = status;
+                UpdatePlayerActions();
+            }, lifetime.Token);
         }
-        catch (Exception ex) { if (!IsDisposed) MessageBox.Show(this, ex.Message, "启动失败"); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally
+        {
+            Disposed -= Closed;
+            _launches.Remove(id);
+            if (!IsDisposed && !Disposing)
+            {
+                UpdatePlayerActions();
+                if (result != null && PlayerSelection()?.GameId == id && !_playerBusy)
+                    _playerStatus.Text = _launchStatusText = result;
+            }
+        }
+    }
+
+    private async void ObserveStandaloneLaunch(string id)
+    {
+        try { await TrackLaunchAsync(id, (ready, token) => ObserveWrapperAsync(id, ready, token)); }
+        catch (Exception ex) { if (!IsDisposed && !Disposing) MessageBox.Show(this, ex.Message, "启动失败"); }
+    }
+
+    private async Task<string> ObserveWrapperAsync(string id, Action<string> ready, CancellationToken token)
+    {
+        var service = Sessions();
+        using var process = service.LaunchGame(id);
+        var exited = process.WaitForExitAsync(token);
+        while (!exited.IsCompleted)
+        {
+            await Task.WhenAny(exited, Task.Delay(800, token));
+            token.ThrowIfCancellationRequested();
+            if (exited.IsCompleted) break;
+            try
+            {
+                if (service.GetSessionStatus(id) == null) continue;
+            }
+            catch (Exception e) when (e is PersistenceException or Microsoft.Data.Sqlite.SqliteException) { continue; }
+            string? receipt = null;
+            try { receipt = service.GetLaunchReceipt(id)?.Line; }
+            catch (Exception e) when (e is PersistenceException or Microsoft.Data.Sqlite.SqliteException) { }
+            ready(receipt ?? "游戏运行中");
+            break;
+        }
+        await exited;
+        token.ThrowIfCancellationRequested();
+        if (IsDisposed || Disposing) return "";
+        LoadStatus();
+        return service.GetLaunchReceipt(id)?.Line ?? $"Wrapper 退出码 {process.ExitCode}";
     }
 
     private void StopCurrentSession(GameRow? row)

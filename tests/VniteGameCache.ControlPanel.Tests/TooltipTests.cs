@@ -200,6 +200,84 @@ public sealed class TooltipTests
     });
 
     [Fact]
+    public void PlayerLaunchTracksWaitingLiveAndExitAcrossSelectionAndCollapse() => Isolated((main, root) =>
+    {
+        Field<PlayerPreview>(main, "_preview").LoadPreview = (game, _) => new(game.Title, new Bitmap(1, 1));
+        main.Show();
+        Application.DoEvents();
+        var a = Row(root);
+        var b = Row(root);
+        Field<List<MainForm.GameRow>>(main, "_allRows").AddRange([a, b]);
+        typeof(MainForm).GetMethod("RefreshPlayerCachedList", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, null);
+        var list = Field<ListBox>(main, "_cachedGames");
+        var play = Field<Button>(main, "_play");
+        var menu = Field<ContextMenuStrip>(main, "_playerListMenu");
+        var exit = new TaskCompletionSource<string>();
+        Action<string> ready = null!;
+        var tracking = main.TrackLaunchAsync(a.GameId, (callback, _) => { ready = callback; return exit.Task; });
+        Assert.False(play.Enabled);
+        Assert.True(main.TrackLaunchAsync(a.GameId, (_, _) => throw new Exception("duplicate")).IsCompletedSuccessfully);
+        Raise(list, "OnKeyDown", new KeyEventArgs(Keys.Enter));
+        menu.Show(list, new Point(5, 5));
+        Assert.False(menu.Items[0].Enabled);
+        Assert.False(menu.Items[1].Enabled);
+        ready("live");
+        Assert.False(tracking.IsCompleted);
+        Assert.True(play.Enabled);
+        Assert.Equal("停止游戏", play.Text);
+        Assert.False(menu.Items[0].Enabled);
+        Assert.True(menu.Items[1].Enabled);
+        menu.Close();
+        Raise(list, "OnKeyDown", new KeyEventArgs(Keys.Enter));
+        list.SelectedIndex = 1;
+        Assert.Equal("开始游戏", play.Text);
+        Assert.True(play.Enabled);
+        Assert.NotEqual("live", Field<Label>(main, "_playerStatus").Text);
+        Field<Button>(main, "_previewToggle").PerformClick();
+        list.SelectedIndex = 0;
+        Assert.True(Field<SplitContainer>(main, "_playerSplit").Panel2Collapsed);
+        menu.Show(list, new Point(5, 5));
+        Assert.True(menu.Items[1].Enabled);
+        exit.SetResult("done");
+        Assert.True(SpinWait.SpinUntil(() => { Application.DoEvents(); return tracking.IsCompletedSuccessfully; }, 3000));
+        ready("stale");
+        Assert.Equal("开始游戏", play.Text);
+        Assert.True(play.Enabled);
+        Assert.True(menu.Items[0].Enabled);
+        Assert.False(menu.Items[1].Enabled);
+        menu.Close();
+        main.Close();
+    });
+
+    [Fact]
+    public void PlayerLaunchFailureAndCloseReleaseObservation() => Isolated((main, root) =>
+    {
+        Field<PlayerPreview>(main, "_preview").LoadPreview = (game, _) => new(game.Title, new Bitmap(1, 1));
+        main.Show();
+        Application.DoEvents();
+        var row = Row(root);
+        Field<List<MainForm.GameRow>>(main, "_allRows").Add(row);
+        typeof(MainForm).GetMethod("RefreshPlayerCachedList", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, null);
+        var failed = main.TrackLaunchAsync(row.GameId, (_, _) => throw new IOException("fixture"));
+        Assert.IsType<IOException>(failed.Exception!.InnerException);
+        Assert.True(Field<Button>(main, "_play").Enabled);
+        var exit = new TaskCompletionSource<string>();
+        CancellationToken lifetime = default;
+        Action<string> ready = null!;
+        var pending = main.TrackLaunchAsync(row.GameId, (callback, token) =>
+        {
+            ready = callback;
+            lifetime = token;
+            return exit.Task;
+        });
+        main.Close();
+        Assert.True(lifetime.IsCancellationRequested);
+        ready("late");
+        exit.SetResult("late");
+        Assert.True(SpinWait.SpinUntil(() => { Application.DoEvents(); return pending.IsCompletedSuccessfully; }, 3000));
+    });
+
+    [Fact]
     public void ExplorerKeysQueueAndCollapseUseTheRealPlayerSelection() => Isolated((main, root) =>
     {
         main.Show();
