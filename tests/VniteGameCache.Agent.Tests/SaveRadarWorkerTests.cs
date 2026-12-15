@@ -118,6 +118,17 @@ public sealed class SaveRadarWorkerTests : IDisposable
         Assert.False(File.Exists(path));
         Assert.Contains("before-", await Command(data, db, 0, "patch-restore", "--game-id", id, "--confirm"));
         Assert.Equal("local", File.ReadAllText(path));
+        var note = Path.Combine(cache, "notes.txt");
+        File.WriteAllText(note, "extra");
+        string[] select = ["patch-backup", "--game-id", id, "--file", "mods/extra.txt", "--file"];
+        await Command(data, db, 10, select);
+        await Command(data, db, 10, [.. select, "../outside"]);
+        await Command(data, db, 0, [.. select, "notes.txt"]);
+        File.Delete(path);
+        File.Delete(note);
+        await Command(data, db, 0, "patch-restore", "--game-id", id, "--confirm");
+        Assert.Equal("local", File.ReadAllText(path));
+        Assert.Equal("extra", File.ReadAllText(note));
         Assert.Equal(original, File.ReadAllBytes(db));
     }
 

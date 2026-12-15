@@ -29,6 +29,9 @@ public sealed class SaveRadarAndImportTests
                 var mods = Directory.CreateDirectory(Path.Combine(cache, "mods")).FullName;
                 var file = Path.Combine(mods, "extra.txt");
                 File.WriteAllText(file, "local");
+                File.WriteAllText(Path.Combine(cache, "slot.sav"), "save");
+                File.WriteAllText(Path.Combine(cache, "notes.txt"), "extra");
+                File.WriteAllText(Path.Combine(cache, "A翻译.json"), "translation");
                 new GameRepository(factory).Create(new GameRecord
                 {
                     GameId = id, DisplayName = "Fixture", SourceRoot = Path.Combine(root.FullName, "source"),
@@ -54,6 +57,21 @@ public sealed class SaveRadarAndImportTests
                 WaitForIdle();
                 Assert.Contains("补丁 / Mod", summary);
                 Assert.Contains("5 B", summary);
+                var rows = dialog.Controls.OfType<ListView>().Single();
+                Assert.True(rows.CheckBoxes && rows.FullRowSelect && rows.View == View.Details);
+                Assert.Equal(4, rows.Items.Count);
+                Assert.Single(rows.CheckedItems);
+                var saveRow = rows.Items.Cast<ListViewItem>().Single(r => r.Text == "存档");
+                saveRow.Checked = true;
+                Assert.False(saveRow.Checked);
+                Assert.Contains("存档雷达", dialog.Controls.OfType<Label>().Single().Text);
+                Button("全选可备份项").PerformClick();
+                Assert.Equal(3, rows.CheckedItems.Count);
+                Button("清空勾选").PerformClick();
+                Assert.False(Button("备份补丁到保险箱").Enabled);
+                Button("仅选补丁").PerformClick();
+                Assert.Single(rows.CheckedItems);
+                Assert.True(Button("备份补丁到保险箱").Enabled);
                 Button("备份补丁到保险箱").PerformClick();
                 WaitForIdle();
                 Assert.Contains("已备份", dialog.Controls.OfType<Label>().Single().Text);

@@ -15,7 +15,18 @@ public static partial class AgentProgram
             if (args[0] == "cache-diff")
                 await WriteJsonAsync(ReadLocal(database, f => new LocalCacheDiff(f).Scan(id)));
             else if (args[0] == "patch-backup")
-                await WriteJsonAsync(ReadLocal(database, f => new LocalPatchVault(f).Backup(id)));
+            {
+                List<string>? files = null;
+                for (int i = 1; i < args.Length; i++)
+                {
+                    var key = args[i];
+                    if (key is not ("--file" or "--game-id" or "--db-path") ||
+                        ++i == args.Length || args[i].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException("请用 --file 指定一个相对路径，可重复传入。");
+                    if (key == "--file") (files ??= []).Add(args[i]);
+                }
+                await WriteJsonAsync(ReadLocal(database, f => new LocalPatchVault(f).Backup(id, files)));
+            }
             else
             {
                 if (!args.Contains("--confirm")) throw new ArgumentException("先备份当前目标，再还原补丁。确认后请加 --confirm");

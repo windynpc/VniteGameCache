@@ -43,6 +43,50 @@ public sealed class LocalPatchTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void SelectedFilesRoundTripAfterRebuildAndDefaultStillOnlySavesMods()
+    {
+        Original("base");
+        var mod = Write("mods/a", "one");
+        var other = Write("notes.txt", "two");
+        var translation = Write("A翻译.json", "three");
+        var ignored = Write("mods/b", "four");
+        Assert.Equal(2, vault.Backup(game.GameId).Files);
+        var bundle = vault.Backup(game.GameId, ["MODS\\A", "mods/a", "notes.txt", "A翻译.json"]);
+        Assert.Equal(3, bundle.Files);
+        Assert.False(File.Exists(Path.Combine(bundle.Path, "files", "mods", "b")));
+        Assert.Throws<IOException>(() => vault.Restore(game.GameId, bundle.Path));
+        foreach (var file in new[] { mod, other, translation, ignored }) File.Delete(file);
+        Assert.Equal(bundle.Path, vault.Restorable(game.GameId));
+        Assert.Equal(3, vault.Restore(game.GameId, bundle.Path).Files);
+        Assert.Equal("one", File.ReadAllText(mod));
+        Assert.Equal("two", File.ReadAllText(other));
+        Assert.Equal("three", File.ReadAllText(translation));
+        Assert.False(File.Exists(ignored));
+    }
+
+    [Theory]
+    [InlineData("save/slot")]
+    [InlineData("mods/unknown")]
+    [InlineData("unknown")]
+    [InlineData("missing")]
+    [InlineData("../outside")]
+    [InlineData("mods/.vgc-test")]
+    [InlineData("mods/a~1")]
+    [InlineData("mods/a.log")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void SelectionRejectsEntireInvalidRequest(string? path)
+    {
+        Original("base");
+        Original("mods/unknown", unknown: true);
+        Original("unknown", unknown: true);
+        foreach (var item in new[] { "mods/valid", "save/slot", "mods/.vgc-test", "mods/a~1", "mods/a.log" })
+            Write(item, "test");
+        Assert.Throws<IOException>(() => vault.Backup(game.GameId, path == null ? [] : ["mods/valid", path]));
+        Assert.False(Directory.Exists(Path.Combine(root.FullName, "local-patches")));
+    }
+
     private void Original(string name, bool quick = false, bool unknown = false)
     {
         var file = new FileInfo(Write(name, "old"));
@@ -255,6 +299,7 @@ public sealed class LocalPatchTests : IDisposable
         {
             var report = diff.Scan(game.GameId);
             Assert.True(report.SkippedLinks);
+            Assert.Throws<IOException>(() => vault.Backup(game.GameId, ["mods/external"]));
             Assert.Empty(report.Items);
             Assert.Throws<IOException>(() => vault.Restore(game.GameId, saved.Path));
             Assert.Equal("old", File.ReadAllText(slot));

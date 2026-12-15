@@ -28,20 +28,44 @@ public sealed class LocalPatchVault(SqliteConnectionFactory factory)
 
     private static Mutex Lock(string id) => RuntimeGameLock.TryAcquire(id) ?? throw new IOException("game_running");
 
-    public PatchBundle Backup(string gameId)
+    public PatchBundle Backup(string gameId) => Backup(gameId, null);
+
+    public PatchBundle Backup(string gameId, IEnumerable<string>? selectedRelativePaths)
     {
         using var lease = Lock(gameId);
         var game = audit.Game(gameId);
         if (game.CacheStatus is CacheStatus.Running or CacheStatus.Copying or CacheStatus.Verifying or CacheStatus.Checking)
             throw new IOException("patch_cache_busy");
-        return BackupLocked(game);
+        return BackupLocked(game, selectedRelativePaths);
     }
 
-    internal PatchBundle BackupLocked(GameRecord game)
+    private static bool AllowedKind(string kind) => kind is "LocalPatchOrMod" or "OtherAdded" or "Translation";
+
+    private static bool AllowedPath(string relative) => !relative.Split('/').Any(p =>
+        Noise(p) || p.StartsWith(".vgc-", StringComparison.OrdinalIgnoreCase) || p.Contains('~'));
+
+    public static bool CanSelect(LocalDifference item) =>
+        item.Change is "Added" or "Modified" && AllowedKind(item.Kind) && AllowedPath(item.RelativePath);
+
+    internal PatchBundle BackupLocked(GameRecord game, IEnumerable<string>? selectedRelativePaths = null)
     {
         var report = audit.Scan(game);
         if (report.SourceFingerprint == null || report.SkippedLinks) throw new IOException("patch_baseline_unknown_or_link");
-        var paths = report.Items.Where(i => i.Kind == "LocalPatchOrMod").Select(i => i.RelativePath).ToArray();
+        string[] paths;
+        if (selectedRelativePaths == null)
+            paths = report.Items.Where(i => i.Kind == "LocalPatchOrMod").Select(i => i.RelativePath).ToArray();
+        else
+        {
+            var available = report.Items.Where(CanSelect).ToDictionary(i => i.RelativePath, Names);
+            var selected = new HashSet<string>(Names);
+            foreach (var value in selectedRelativePaths)
+            {
+                if (string.IsNullOrWhiteSpace(value) || !available.TryGetValue(Relative(value), out var item))
+                    throw new IOException("invalid_patch_selection");
+                selected.Add(item.RelativePath);
+            }
+            paths = selected.Order(Names).ToArray();
+        }
         if (paths.Length == 0) throw new IOException("no_local_patches");
         return Publish(game, report.SourceFingerprint, paths, false);
     }
@@ -126,8 +150,7 @@ public sealed class LocalPatchVault(SqliteConnectionFactory factory)
             var relative = Relative(item.RelativePath);
             baseline.Files.TryGetValue(relative, out var original);
             if (relative != item.RelativePath || !seen.Add(relative) || !IsDigest(item.Sha256) || item.Size < 0 ||
-                relative.Split('/').Any(p => Noise(p) || p.StartsWith(".vgc-", StringComparison.OrdinalIgnoreCase) || p.Contains('~')) ||
-                Kind(relative, original != null, original?.Role) != "LocalPatchOrMod")
+                !AllowedPath(relative) || !AllowedKind(Kind(relative, original != null, original?.Role)))
                 throw new IOException("invalid_patch_entry");
             var payload = Under(path, "files/" + relative);
             if (new FileInfo(payload).Length != item.Size || TranslationAssets.Hash(payload) != item.Sha256)
