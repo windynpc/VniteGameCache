@@ -8,6 +8,14 @@ internal sealed partial class MainForm
 {
     private void OpenThinShellManagerDialog(string? focusGameId = null)
     {
+        var changed = false;
+        using var dialog = BuildThinShellDialog(focusGameId, () => changed = true);
+        dialog.ShowDialog(this);
+        if (changed && !IsDisposed) LoadStatus();
+    }
+
+    internal Form BuildThinShellDialog(string? focusGameId, Action onChanged)
+    {
         var dataRoot = VgcPaths.DataRoot;
         var defaultMode = VgcSettingsStore.ParseLaunchMode(VgcSettingsStore.Load().DefaultLaunchMode);
         var allCandidates = _allRows
@@ -25,7 +33,7 @@ internal sealed partial class MainForm
             .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
-        using var dialog = new Form
+        var dialog = new Form
         {
             Text = "薄壳路由管理 (117 KiB v2)",
             Width = 920,
@@ -135,7 +143,6 @@ internal sealed partial class MainForm
         };
 
         CancellationTokenSource? batchCts = null;
-        var changedAny = false;
 
         async Task RunBatchAsync(string action, string title)
         {
@@ -195,7 +202,7 @@ internal sealed partial class MainForm
                     if (result.Success)
                     {
                         succeeded++;
-                        changedAny = true;
+                        onChanged();
                         routeByGame[target.GameId] = ThinShellRouting.ScanRoute(dataRoot, target.VniteId);
                         resultsByGame[target.GameId] = action == "status"
                             ? $"路由={result.Route ?? "unknown"}，回滚快照={(result.HasBackup ? "有" : "无")}"
@@ -251,11 +258,8 @@ internal sealed partial class MainForm
 
         dialog.Controls.Add(rootLayout);
         PopulateList();
-        dialog.ShowDialog(this);
-        if (changedAny && !IsDisposed)
-        {
-            LoadStatus();
-        }
+        _ = new ControlPanelTooltips(dialog, (filterCombo, "路由筛选"), (searchBox, "路由搜索"), (listView, "路由勾选"));
+        return dialog;
     }
 
     private async Task ExecuteSingleThinShellActionAsync(GameRow? row, string action)

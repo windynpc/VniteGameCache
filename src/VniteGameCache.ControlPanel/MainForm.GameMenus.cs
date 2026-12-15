@@ -56,8 +56,13 @@ internal sealed partial class MainForm
 
     private void ShowCleanupDeleteMenu(Control anchor)
     {
+        BuildCleanupMenu(GetSelectedRows());
+        _cleanupDeleteMenu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    internal void BuildCleanupMenu(List<GameRow> selected)
+    {
         _cleanupDeleteMenu.Items.Clear();
-        var selected = GetSelectedRows();
         if (selected.Count > 1)
         {
             AddCleanupMenuItem($"批量清除缓存（{selected.Count} 个）", BatchClearCacheSelected, selected.Any(row => !IsRowRunning(row)));
@@ -68,7 +73,6 @@ internal sealed partial class MainForm
             AddCleanupMenuItem($"批量仅删孤立 VGC 记录（高级，{selected.Count} 个）", BatchDeleteSelectedRecords, selected.Any(row => !IsRowRunning(row)));
             AddCleanupMenuItem($"批量解除接管（{selected.Count} 个）", () => BatchSetManagementIntent(ManagementIntent.Unmanaged), selected.Any(row => row.ManagedStatus == "已接管" && !IsRowRunning(row)));
             AddCleanupMenuItem($"批量永久忽略（{selected.Count} 个）", () => BatchSetManagementIntent(ManagementIntent.Ignored), selected.Any(row => !IsRowRunning(row)));
-            _cleanupDeleteMenu.Show(anchor, new Point(0, anchor.Height));
             return;
         }
 
@@ -76,7 +80,6 @@ internal sealed partial class MainForm
         if (row is null)
         {
             AddCleanupMenuItem("请先选择一个游戏", () => { }, enabled: false);
-            _cleanupDeleteMenu.Show(anchor, new Point(0, anchor.Height));
             return;
         }
 
@@ -105,7 +108,6 @@ internal sealed partial class MainForm
 
         _cleanupDeleteMenu.Items.Add(new ToolStripSeparator());
         AddCleanupMenuItem("从 Vnite 删除（高级危险操作）", ShowDeleteFromVnitePreview, !isRunning);
-        _cleanupDeleteMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
     private void AddCleanupMenuItem(string text, Action action, bool enabled)
@@ -123,10 +125,11 @@ internal sealed partial class MainForm
     private static bool CanClearCache(GameRow row) =>
         !string.IsNullOrWhiteSpace(row.CacheRoot) || row.CacheStatus is "已缓存" or "失败" or "需刷新" or "不完整";
 
-    private void RebuildGameContextMenu()
+    private void RebuildGameContextMenu() => BuildGameMenu(GetSelectedRows());
+
+    internal void BuildGameMenu(List<GameRow> selected)
     {
         _gameMenu.Items.Clear();
-        var selected = GetSelectedRows();
         if (selected.Count > 1)
         {
             AddMenuItem("批量接管", BatchAdoptSelected);

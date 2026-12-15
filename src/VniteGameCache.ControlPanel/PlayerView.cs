@@ -39,7 +39,7 @@ internal sealed partial class MainForm
         var outer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         outer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         outer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Padding = new Padding(14, 8, 14, 0) };
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Padding = new Padding(14, 8, 14, 0) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _switchView = CreateButton("", (_, _) =>
@@ -53,7 +53,9 @@ internal sealed partial class MainForm
             }
         });
         header.Controls.Add(title, 0, 0);
-        header.Controls.Add(_switchView, 1, 0);
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(CreateButton("？使用说明", (_, _) => ShowGuide()), 1, 0);
+        header.Controls.Add(_switchView, 2, 0);
         outer.Controls.Add(header, 0, 0);
 
         var content = new Panel { Dock = DockStyle.Fill };
@@ -65,9 +67,11 @@ internal sealed partial class MainForm
         RefreshTonightQueue();
         ApplyShellView();
 
+        if (!_useTray) return;
         try
         {
             var menu = new ContextMenuStrip();
+            ControlPanelTooltips.BindMenu(menu);
             menu.Items.Add("打开控制台", null, (_, _) => RestoreFromTray());
             menu.Items.Add("完全退出", null, (_, _) =>
             {
@@ -232,11 +236,16 @@ internal sealed partial class MainForm
 
     private void ShowPlayerPinMenu(Control anchor, GameRow? row)
     {
+        BuildPlayerPinMenu(row);
+        _playerPinMenu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    internal void BuildPlayerPinMenu(GameRow? row)
+    {
         _playerPinMenu.Items.Clear();
         if (row is null || string.IsNullOrWhiteSpace(row.GameId))
         {
             _playerPinMenu.Items.Add(new ToolStripMenuItem("请先选择一款游戏") { Enabled = false });
-            _playerPinMenu.Show(anchor, new Point(0, anchor.Height));
             return;
         }
 
@@ -245,7 +254,6 @@ internal sealed partial class MainForm
         _playerPinMenu.Items.Add("临时保留 30 天", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 30));
         _playerPinMenu.Items.Add(new ToolStripSeparator());
         _playerPinMenu.Items.Add("取消固定", null, (_, _) => ApplyPinRetention(row, permanent: false, days: 0));
-        _playerPinMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
     private void ApplyPinRetention(GameRow row, bool permanent, int? days)
@@ -282,6 +290,12 @@ internal sealed partial class MainForm
 
     private void ShowPlayerPolicyMenu(Control anchor, GameRow? row)
     {
+        BuildPlayerPolicyMenu(row);
+        _playerPolicyMenu.Show(anchor, new Point(0, anchor.Height));
+    }
+
+    internal void BuildPlayerPolicyMenu(GameRow? row)
+    {
         _playerPolicyMenu.Items.Clear();
         if (row is not null && !string.IsNullOrWhiteSpace(row.GameId))
         {
@@ -292,7 +306,6 @@ internal sealed partial class MainForm
         }
 
         _playerPolicyMenu.Items.Add("设置全局默认启动策略…", null, (_, _) => ChangeGlobalLaunchPolicy());
-        _playerPolicyMenu.Show(anchor, new Point(0, anchor.Height));
     }
 
     private Button PlayerButton(string label, EventHandler handler)

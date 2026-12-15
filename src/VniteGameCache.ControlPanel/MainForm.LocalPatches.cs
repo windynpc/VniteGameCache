@@ -50,6 +50,7 @@ internal sealed partial class MainForm
         actions.Controls.AddRange([CreateButton("重新扫描", async (_, _) => await Run()), backup, restore]);
         dialog.FormClosing += (_, e) => e.Cancel = !actions.Enabled;
         dialog.Shown += async (_, _) => await Run();
+        _ = new ControlPanelTooltips(dialog);
         return dialog;
 
         async Task Run(Func<string>? action = null)

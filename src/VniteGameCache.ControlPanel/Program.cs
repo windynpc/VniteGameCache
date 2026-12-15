@@ -69,8 +69,13 @@ internal sealed partial class MainForm : Form
     private readonly HashSet<string> _manualTranslationScans = new(StringComparer.OrdinalIgnoreCase);
     private string? _lastUndoBackupPath;
 
-    public MainForm(string[] args)
+    private readonly bool _useTray;
+
+    public MainForm(string[] args) : this(args, useTray: true) { }
+
+    internal MainForm(string[] args, bool useTray)
     {
+        _useTray = useTray;
         _startupArgs = args;
         _handoffFolder = PlayerShellState.ReadHandoffFolder(_uiPreferencesPath);
         Text = "VGC 控制台";
@@ -124,6 +129,23 @@ internal sealed partial class MainForm : Form
         root.Controls.Add(CreateStatusPanel());
         root.Controls.Add(CreateTabs());
         InitializePlayerShell(root, title);
+        KeyPreview = true;
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.F1) return;
+            e.SuppressKeyPress = true;
+            ShowGuide();
+        };
+        _ = new ControlPanelTooltips(this,
+            (_ssdSpace, "缓存盘"), (_ssdLabel, "缓存盘"), (_playerSearchBox, "玩家搜索"),
+            (_cachedGames, "玩家列表"), (_queuePicker, "今晚选择"), (_tonightGames, "今晚列表"),
+            (_searchBox, "专家搜索"), (_viewFilter, "视图筛选"), (_managedFilter, "管理筛选"),
+            (_cacheFilter, "缓存筛选"), (_launchFilter, "模式筛选"));
+        foreach (var menu in new[] { _gameMenu, _cleanupDeleteMenu, _playerPinMenu, _playerPolicyMenu })
+        {
+            ControlPanelTooltips.BindMenu(menu);
+            Disposed += (_, _) => menu.Dispose();
+        }
         _progressTimer.Tick += (_, _) =>
         {
             _copyProgressStatus.Text = ReadLatestCopyProgress();

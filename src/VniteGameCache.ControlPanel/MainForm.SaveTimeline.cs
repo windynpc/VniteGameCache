@@ -173,6 +173,7 @@ internal sealed partial class MainForm
         Reload(options?.ProfileId);
         profiles.SelectedIndexChanged += async (_, _) => await Run(History);
         dialog.Shown += async (_, _) => await Run(History);
+        _ = new ControlPanelTooltips(dialog, (profiles, "存档配置"), (keep, "保留数"));
         return dialog;
     }
 }
