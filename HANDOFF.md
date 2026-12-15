@@ -611,3 +611,11 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - **D · V2.3-3 真实 MTool 词典 ZScripter 注入预览与临时导出实测**：对 2 款含真实 `ManualTransFile.json`（57,612 键与 23,731 键，各含 1 条空白占位）的已缓存 MV/MZ 生产游戏（`059f2bf1-...`、`5e506876-...`）运行 `zscripter-preview --bake-mtool ManualTransFile.json`，均跳过空白占位、退出码 0、`ready = true`、`issues = []`（两份真实词典均为原装未译 `v == k`，预计替换数 0）。对 MV 样本另在临时目录执行一次 `zscripter-export --bake-mtool ManualTransFile.json --output-directory <temp>`，生成有效 ZIP（2,946 个文件，`testzip()` 通过）后删除临时目录；导出前后 PC 缓存全部文件 SHA-256 逐字节一致、生产主库与 `-wal` 零写入、`zscripter/` 无状态残留。
 - **E · 新版控制台抽检与收口**：启动已部署 `VniteGameCache.ControlPanel.exe`，确认本地优先首开 **458 ms**（数据库 69 ms、游戏列表 30 ms、`本地优先（未唤醒 NAS）`、翻译扫描 97 ms），读出 Schema 6、266 款游戏，系统深色模式（`AppsUseLightTheme = 0`）正常；专家视图右键菜单确认可见「存档雷达与时间线」「本地差异与补丁」「发送到 ZScripter」，玩家视图确认可见「存档雷达与时间线」「发送到 ZScripter」「固定保留 ▾」。核验后恢复原 `Expert` 视图偏好并关闭控制台，移除 `config/maintenance-mode.json` 并回读确认退出维护模式，清理全部临时解压与导出目录；核验 `save_profiles = 0`、无测试配置残留、Vnite 保持运行。
 - **边界与脱敏审计**：本轮未合并 `main`、未 `git push`、未修改 NAS 原件、未批量迁移其余 265 款游戏、未改动生产存档、未访问 Notion；手机真机 ZScripter 往返与实际交互式存档恢复留待后续联合实测。提交本回执后执行 `git diff --check main..HEAD` 与对照 266 个生产标题的脱敏扫描，停在最终合入审阅点。
+
+## 2026-12-15 · V2.3.1 控制台悬停提示与使用说明（待独立复核）
+
+- 从干净 main @ bb48041 创建 feat/v2.3.1-ui-tooltips-guide。实现与测试 cb66332。两视图顶栏「？使用说明」和 F1 共用只读指南，按需打开。主窗体和四个弹窗各自管理提示，动态菜单在添加时绑定。禁用控件通过祖先鼠标移动和局部计时器定位，不启用按钮或拦截输入。
+- 隔离 WinForms 测试新增 5 项，覆盖双视图、五页签、状态卡、筛选、菜单分支、四弹窗、指南和释放。禁用按钮在透明窗体模拟鼠标移动和延时，确认 Popup 触发及禁用状态保持。未实测实体鼠标、托盘、不同 DPI、明暗主题观感、实际 F1 键盘路由或移动端往返。
+- 使用用户目录 .NET 10 SDK。Release 和 Playnite net462 均 0 警告、0 错误。dotnet test VniteGameCache.sln -c Release --no-build -m:1 通过 397，跳过 0。插件 npm test、npm run build 通过。首次 scripts/build-release.ps1 复跑已有 Translation_protection_does_not_follow_linked_working_directory 失败，原因未确认。仅本次进程设 DOTNET_PROCESSOR_COUNT=1 后原脚本完整通过，397 项全绿。
+- python tests/upgrade-isolation.py 通过，ZIP 76/76，模拟部署 127/127，回滚、在线备份和原生快照通过。包内及隔离薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15，与基线一致。沿用发布版本，release/VniteGameCache-v0.2.10-beta.1-win-x64.zip 的 SHA-256 为 49675FB44C1AB4D0717108A3E5BD8C3D625646B1827D3EF125FFC446331761A2。原 ZIP 和摘要留在 artifacts/before-ui231-bb48041/。
+- 按提交新增差异静态检查路径、标识、凭据及标题字段，未读取生产标题比对。未访问生产库、NAS 或 Notion，未部署、合并或推送。下一步独立复核，重点检查真实悬停、快捷键和文案边界。
