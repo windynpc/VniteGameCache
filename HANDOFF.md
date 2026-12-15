@@ -629,3 +629,12 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 初期误判沙箱构建停滞，重叠构建触发文件占用 MSB3026 和 CS2012，结束后串行重建通过。发布脚本首次并发测试出现两处等待超时，Translation_protection_does_not_follow_linked_working_directory 等待 5 秒、RadarDialogLoadsOptionsScansAndSnapshots 等待 35 秒。未调阈值或跳过用例。设置进程级 DOTNET_PROCESSOR_COUNT=1，通过 scripts/build-release.ps1 -DotNetPath ./artifacts/v232-serial.ps1 仅给 test 追加 -m:1，原脚本完整通过 418 项。并发超时根因未确定。
 - python tests/upgrade-isolation.py 通过，ZIP 76/76、隔离部署 127/127，回滚、升级、在线备份和原生快照均通过。薄壳 119808 字节，SHA-256 5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15。沿用 release/VniteGameCache-v0.2.10-beta.1-win-x64.zip，SHA-256 23C40A66E65C3019CAC89E7E5AFADB6F03DFE502123AFD9334154F367C9F97B1。上一版 ZIP 和摘要保留在 artifacts/before-v232-6750b62/。
 - 逐提交静态扫描新增差异，路径和名称命中来自临时测试夹具。未读取生产标题或资料。未访问生产库、NAS 原件或 Notion，未部署、合并或推送。Schema 6、无守护进程、薄壳、插件和 Playnite 源码保持不变。下一步独立复核，重点检查多进程竞争、真实鼠标键盘与备注弹窗交互、不同 DPI 观感和宿主联动，本轮未做这些实机验证。
+
+## 2026-12-15 · V2.3.1 / V2.3.2 本机原子部署与实机验收（待最终合入审阅）
+
+- 基线 `e26ff5d`；候选 ZIP SHA-256 `23C40A66E65C3019CAC89E7E5AFADB6F03DFE502123AFD9334154F367C9F97B1` 匹配。热更新前未发现 Vnite、控制台、Agent、Wrapper、薄壳或 MTool 样本相关进程。维护模式下从发布包目录运行 `-WhatIf`，退出码 0；对照数据库、WAL、运行时指针、已部署控制台和宿主插件清单抽查哈希与时间戳均未变，未生成本轮备份或部署清单。
+- 正式原子升级 `v232-e26ff5d` 退出码 0，包内 76 项通过；独立逐项回读部署清单 127/127 匹配。运行时指纹 `af363f6bcaf9443806a05051da12537d309be91a532a96ce78d326c22c1b0fcb`，指针 76 字节。备份库完整性 ok、外键错误 0、Schema 6、游戏与绑定各 266、Save Profile 0。正式升级后试跑前，游戏及绑定与备份逐行一致；试跑后其余 265 个游戏仍逐行一致。原薄壳 119,808 字节，完整 SHA-256 与原基线一致，部署前后 UTC 修改时间一致。
+- A：维护模式启动 Vnite 4.15.0；唯一 MTool 样本从 Vnite 启动，看到「停止游戏」后立即停止，未操作游戏或存档。Vnite 恢复「开始游戏」，样本相关已核查进程无残留，SQLite 样本恢复 Ready，退出码 NULL、ExternallyStopped，短回执含 SSD/MTool/停止/Ready。
+- B：首次本地优先加载 15,286 ms（数据库 74 ms、游戏列表 14,720 ms；翻译扫描另计 119 ms），界面报告未唤醒 NAS。双视图均见帮助入口，按钮和 F1 均打开指南，深色正文可读、可滚动；切换按钮提示和更多操作菜单正常。指南弹窗仅在父窗口树可见，远程输入未能独立送达弹窗，Esc 实机关闭未确认，留待实体键盘补验；不记为通过。首开只测一次，不判定性能回归。
+- C：时间线新筛选与备注/固定按钮可见，关闭后未观察到异步异常，未登记 Profile。缓存目录源样本的补丁清单五列及三个勾选按钮显示正常；样本无差异，未实际勾选条目、备份或还原。回读 Save Profile 仍为 0，未见本轮新建补丁包。
+- D：控制台已关闭，原视图偏好逐字节复验，维护标记与本轮解压目录已清理；Vnite 保持运行，样本未运行。未批量迁移、未主动修改生产存档或 NAS 原件，未访问 Notion，未合并或推送。Esc 实机补验仍待完成，停在最终合入审阅点。
