@@ -648,3 +648,13 @@ Agent 提供 zscripter-export-preview / zscripter-export。玩家视图及游戏
 - 临时 VGC_DATA_ROOT 下执行 `dotnet test tests/VniteGameCache.ControlPanel.Tests -c Release --no-restore -m:1 --filter FullyQualifiedName~PlayerPreviewTests`，最终定向 21/21。沙箱内 VSTest 连接 testhost 超时，经审批在沙箱外以隔离目录执行 `dotnet test VniteGameCache.sln -c Release --no-restore -m:1 -p:UseSharedCompilation=false`，7 个测试项目 439/439，控制面板 67/67，无跳过。定向最终使用 --no-build 复用全量构建。
 - 零 NAS 证据限于隔离夹具。未显示的 MainForm 实际列表选择含不可达 UNC 源和无效缓存的行，记录属性访问并拒绝夹具以外文件，断言没有 UNC 探测。模拟远程映射、SUBST 和链接验证提前拒绝。另测封面次序和无锁、图标、占位、过期结果、窗体释放及非空摘要。未用真实映射盘、网络抓包或并发替换链接验证，未实测生产界面、不同 DPI 及队列键盘交互。
 - 停在阶段审阅。未接触生产库或 NAS，未部署、打包、合并、推送或访问 Notion。双页签、菜单、快捷键、气泡与底栏均不在本步。
+
+## V2.3.3 玩家视图与悬停提示 · 2026-12-15，待独立复核
+
+- 从干净的 `feat/v2.3.3-explorer-preview-balloon` @ `2af64b0` 继续，main 为 `a93610e`。代码与测试提交 `f7bfcbc`。仅变更控制面板、对应测试与本交接记录。保留第一阶段预览、原玩家 12 项操作、UiFeatureRegistry、BuildRows 六参、DescribeTranslationCapability 三参与 Schema 6。
+- 顶部为缓存盘与释放操作，搜索行可添加游戏、切换预览。左侧用两枚互斥按钮切换缓存列表和今晚玩队列，保留选中项。双击或 Enter 仅对非运行项请求原有确认启动。右键含固定、策略子菜单及全部操作。右侧可拖动、滚动，含封面、徽章、四个主操作、活动与资产摘要和三个直达入口。打开缓存目录先校验本机固定盘和逐级重解析点，缺失时无源路径回退。
+- Ctrl+F 选中当前视图搜索框内容，Alt+P 仅在玩家视图生效。折叠会取消预览并释放图像，`player_preview_visible` 默认 true，合并写入 ui-preferences.json。两视图共用底栏，启用与禁用控件、动态嵌套菜单显示全文。普通控件与四个弹窗使用独立窗口气泡，菜单保留原生单一提示。更新旧延迟断言为指定的 250/100/12000 毫秒，保留其余覆盖断言。
+- 隔离验证使用临时 VGC_DATA_ROOT。提示和交互定向 11/11。以 DOTNET_PROCESSOR_COUNT=1 运行 `scripts/build-release.ps1 -DotNetPath ./artifacts/v232-serial.ps1`，沿用既有转发脚本，仅为测试追加 -m:1。Release 解决方案与 Playnite net462 各 0 警告、0 错误。脚本内 `dotnet test VniteGameCache.sln -c Release --no-build -m:1` 443/443（32+75+25+38+189+13+71），0 跳过，比 418 增 25，比 439 增 4。插件 npm test 和 npm run build 通过。
+- 沿用项目发布版本。旧 ZIP 和校验文件保留于 `release/previous-23C40A66/`，旧包哈希复核一致。新 `release/VniteGameCache-v0.2.10-beta.1-win-x64.zip` SHA-256 为 `34EEF96377FB1630365A27F7417AEDB1ABCFF2935AE1167CA92F1D31F56426B1`。
+- `python tests/upgrade-isolation.py` 通过，ZIP 76/76、隔离部署 127/127，回滚、升级、在线备份和原生快照通过。隔离夹具四处薄壳均为 119808 字节，SHA-256 均为 `5E635C3141D2D8265A05135FF502063DC702C3DA21D65E2941FC540396B98A15`。
+- 零 NAS 证据为隔离玩家列表选择、路径探测记录及模拟拒绝测试。无真实远程盘、NAS 抓包、并发换链、生产游戏启动或停止、真实存档写回、Vnite/Playnite 宿主、多 DPI 和深浅主题人工视觉验收。未访问生产库和 NAS，未部署、合并、推送或访问 Notion。下一步仅待独立复核。
